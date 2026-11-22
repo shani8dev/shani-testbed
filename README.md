@@ -402,7 +402,14 @@ one step further and runs inside a real firmware boot (`iso-install --boot-only
 `driver-boot-verify.sh` turns into PASS/FAIL/SKIP about the **claims recorded in
 the repos' AGENTS.md** — so a claim that goes stale goes red rather than quietly
 becoming wrong. `tests/driver-boot-verify-results.sh` proves that checker can say
-no before a boot is trusted to say yes.
+no before a boot is trusted to say yes. `pad-pointer-facts.sh` makes shani-shell's
+game-controller pointer (a uinput mouse: the right stick, LB + stick as a wheel,
+RT's click) in a firmware boot and reads it back through evdev - the one place it
+is safe to, since a uinput device made under nspawn or the shell's dev container
+belongs to the host's kernel and moves the developer's pointer. The builder
+mounts shani-shell at `/opt/shani-shell` for its `--console-put`;
+`pad-pointer-verify.sh` judges the log, `tests/pad-pointer-verify-results.sh`
+proves it can say no.
 `fresh-user` is the "what a new install gives a
 new person" check: it creates a user from `/etc/skel` as the installer does, then
 checks that user's first zsh/bash/fish (no errors, fastfetch greeting, starship),
