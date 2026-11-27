@@ -201,6 +201,14 @@ cmd_vmspawn() {
   else
     log "guest writes discarded (qcow2 overlay not committed) - use --commit to keep them"
   fi
+  # A TCG guest can flush its login prompt only as qemu shuts down, after the
+  # live poll ran out. Judge the final console too, but never overturn a real
+  # FAIL from fail_re.
+  if [[ "$result" == timeout* || "$result" == "VM exited before a match" ]] \
+     && grep -aqE "$until_re" "$log_file"; then
+    result="OK: $(grep -aoE "$until_re" "$log_file" | head -1) (logged at shutdown)"
+    rc=0
+  fi
   log "vmspawn ${result} (${elapsed}s)"
   sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$log_file" \
     | grep -aE 'Linux version|systemd-boot|Welcome to|tpm0|Trusted Platform|Reached target|login:|emergency|panic' \
