@@ -95,7 +95,7 @@ cmd_vmspawn() {
   VMSPAWN_CONTAINER="shanios-vmspawn-$$"
   VMSPAWN_CAPTURE_DIR=""
   trap 'docker rm -f "$VMSPAWN_CONTAINER" >/dev/null 2>&1 || true; [[ -z "$VMSPAWN_CAPTURE_DIR" ]] || rm -rf -- "$VMSPAWN_CAPTURE_DIR"' EXIT
-  local -a capture_mount=() qemu_env=() extra_packages=()
+  local -a capture_mount=() qemu_env=() extra_packages=() qemu_extra=()
   if [[ -n "$screenshot" ]]; then
     screenshot=$(realpath -m "$screenshot")
     [[ "$screenshot" == *.ppm ]] || _vmspawn_die "--screenshot requires a .ppm path"
@@ -104,8 +104,28 @@ cmd_vmspawn() {
     extra_packages=(qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga)
     # Read-only console mode keeps serial logging and suppresses the host GUI.
     # A guest GPU and QMP socket let it draw and hand us its framebuffer anyway.
-    qemu_env=(-e "SYSTEMD_VMSPAWN_QEMU_EXTRA=-device virtio-vga -qmp unix:${VMSPAWN_CAPTURE_DIR}/qmp.sock,server=on,wait=off")
+    qemu_extra=(-device virtio-vga "-qmp unix:${VMSPAWN_CAPTURE_DIR}/qmp.sock,server=on,wait=off")
     log "capture socket: ${VMSPAWN_CAPTURE_DIR}/qmp.sock"
+  fi
+  # systemd-vmspawn starts swtpm through systemd-socket-activate with its
+  # control socket under /run/systemd/vmspawn. On this host (kernel 7.0) the
+  # emulator cannot answer CMD_SET_DATAFD on that socket: "Could not send
+  # response: Permission denied", qemu reports "Failed to send CMD_SET_DATAFD"
+  # and the VM exits before the firmware ever starts. Measured with a blank
+  # qcow2: chowning the TPM state dir did not help, while a swtpm whose control
+  # channel is a plain path under /var/tmp works. So keep the guest TPM, but
+  # serve it the way iso-install does: our own path-based swtpm, and tell
+  # vmspawn not to start its own one.
+  local tpm_dir="" vmspawn_tpm="$tpm"
+  if [[ "$tpm" == yes ]]; then
+    tpm_dir="/var/tmp/vmspawn-tpm-${name}"
+    qemu_extra+=(-chardev "socket,id=chrtpm,path=${tpm_dir}/swtpm.sock" \
+                 -tpmdev emulator,id=tpm0,chardev=chrtpm \
+                 -device tpm-tis,tpmdev=tpm0)
+    vmspawn_tpm=no
+  fi
+  if (( ${#qemu_extra[@]} )); then
+    qemu_env=(-e "SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu_extra[*]}")
   fi
   log "vmspawn: ${src} (kvm=${kvm} tpm=${tpm} secure-boot=${secure_boot} timeout=${timeout}s)"
   log "console: ${log_file}"
@@ -145,12 +165,32 @@ cmd_vmspawn() {
   docker exec "$VMSPAWN_CONTAINER" qemu-img create -q -f qcow2 -F raw -b "/src/$(basename "$src")" "$overlay" \
     || _vmspawn_die "could not create the qcow2 overlay"
 
+  if [[ -n "$tpm_dir" ]]; then
+    # Fresh state inside the throwaway container: no inherited 0640 file from
+    # another uid, which is what broke iso-install's second boot. The socket
+    # must be a path, not the fd-based /run socket systemd-vmspawn uses.
+    docker exec "$VMSPAWN_CONTAINER" mkdir -p "$tpm_dir/state" \
+      || _vmspawn_die "vmspawn: could not create the TPM state directory"
+    docker exec "$VMSPAWN_CONTAINER" chown -R tss:tss "$tpm_dir" \
+      || _vmspawn_die "vmspawn: could not chown the TPM state directory to tss"
+    docker exec "$VMSPAWN_CONTAINER" bash -c \
+      "rm -f '$tpm_dir/swtpm.sock' '$tpm_dir/swtpm.log'; swtpm socket --tpm2 --tpmstate 'dir=$tpm_dir/state' --ctrl 'type=unixio,path=$tpm_dir/swtpm.sock' --log 'file=$tpm_dir/swtpm.log' >/dev/null 2>&1 &" \
+      || _vmspawn_die "vmspawn: could not start swtpm"
+    local tpm_wait
+    for (( tpm_wait=0; tpm_wait<50; tpm_wait++ )); do
+      docker exec "$VMSPAWN_CONTAINER" test -S "$tpm_dir/swtpm.sock" >/dev/null 2>&1 && break
+      sleep 0.2
+    done
+    docker exec "$VMSPAWN_CONTAINER" test -S "$tpm_dir/swtpm.sock" >/dev/null 2>&1 \
+      || _vmspawn_die "vmspawn: swtpm did not open its control socket: $(docker exec "$VMSPAWN_CONTAINER" tail -3 "$tpm_dir/swtpm.log" 2>/dev/null | tr '\n' ' ')"
+  fi
+
   : > "$log_file"
   # Only an unbuffered `tr` in the live pipe: getty prints "login: " with no
   # trailing newline, and a line-buffered filter (the first version used sed)
   # holds that partial line until the pipe closes, so --until could never
   # match it. ANSI escapes are stripped only when printing the summary.
-  docker exec "${qemu_env[@]}" "$VMSPAWN_CONTAINER" systemd-vmspawn --kvm="$kvm" --tpm="$tpm" --secure-boot="$secure_boot" \
+  docker exec "${qemu_env[@]}" "$VMSPAWN_CONTAINER" systemd-vmspawn --kvm="$kvm" --tpm="$vmspawn_tpm" --secure-boot="$secure_boot" \
       --register=no --console=read-only --cpus=4 --ram=4G --image-format=qcow2 -i "$overlay" 2>&1 \
     | stdbuf -o0 tr -d '\r' >> "$log_file" &
   local vm_pid=$! start rc=1 result
@@ -181,6 +221,7 @@ cmd_vmspawn() {
     fi
   fi
   docker exec "$VMSPAWN_CONTAINER" pkill -f qemu-system >/dev/null 2>&1 || true
+  [[ -z "$tpm_dir" ]] || docker exec "$VMSPAWN_CONTAINER" pkill -f 'swtpm socket' >/dev/null 2>&1 || true
   kill "$vm_pid" 2>/dev/null || true
 
   # Wait for qemu to ACTUALLY be gone before touching the image.
