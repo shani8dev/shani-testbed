@@ -322,6 +322,27 @@ _isovm_console_exec() {  # <boot log (unused)> <cmd> <timeout>
   return "${rc:-94}"
 }
 
+# --console-get REMOTE:LOCAL: base64 the file out of the booted machine's
+# debug console. QMP screendump sees the VGA text console, not the DRM
+# framebuffer a Wayland compositor paints, so a real niri screenshot has to be
+# taken inside the session (grim) and handed back this way.
+_isovm_console_get() {  # <remote> <local>
+  local remote="$1" out="$2" log="${ISOVM}/debug-console.log" sock="${ISOVM}/debug.sock" off
+  off=$(stat -c %s "$log" 2>/dev/null || echo 0)
+  # Markers are produced by shell arithmetic: the typed line carries
+  # $((6*7)), not 42, so it cannot satisfy the wait or the extractor.
+  _isovm_type "echo CE_GET_\$((6*7))_BEGIN; base64 -w76 '${remote}'; echo CE_GET_\$((6*7))_DONE" "$sock" || return 96
+  _isovm_wait_log "$log" "$off" 'CE_GET_[0-9]+_DONE' 300 || {
+    _isovm_console_tail "$log" "$off"
+    warn "console-get: no CE_GET_DONE for ${remote}"
+    return 97
+  }
+  tail -c +"$(( off + 1 ))" "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' \
+    | awk '/^CE_GET_[0-9]+_BEGIN$/{on=1;next} /^CE_GET_[0-9]+_DONE$/{on=0} on' | base64 -d > "$out" || return 98
+  [[ -s "$out" ]] || { warn "console-get: ${remote} came back empty"; return 98; }
+  return 0
+}
+
 _isovm_boot_installed() {  # <timeout> [expected slot]
   local boot_to="$1" expect="${2:-}" boot_log="${DATA_DIR}/iso-install-boot-console.log"
   local until_re='login:|Reached target .*(Graphical Interface|Multi-User System)'
@@ -367,8 +388,17 @@ _isovm_boot_installed() {  # <timeout> [expected slot]
   fi
   log "iso-install: installed-disk boot ${result} ($(( $(date +%s) - t0 ))s, @${ISOVM_BOOTED_SLOT:-?})"
   ISOVM_CONSOLE_RC=0
+  ISOVM_CONSOLE_GET_RC=0
   if [[ "$result" == OK:* && -n "${ISOVM_CONSOLE_EXEC:-}" ]]; then
     _isovm_console_exec "$boot_log" "$ISOVM_CONSOLE_EXEC" "${ISOVM_CONSOLE_TIMEOUT:-600}" || ISOVM_CONSOLE_RC=$?
+  fi
+  if [[ "$result" == OK:* && -n "${ISOVM_CONSOLE_GET:-}" ]]; then
+    local get src dst
+    for get in ${ISOVM_CONSOLE_GET}; do
+      src="${get%%:*}"; dst="${get#*:}"
+      _isovm_console_get "$src" "$dst" || ISOVM_CONSOLE_GET_RC=$?
+      log "iso-install: console-get ${src} -> ${dst}"
+    done
   fi
   ISOVM_SCREEN_RC=0
   if [[ "$result" == OK:* && -n "${ISOVM_FIRST_SCREEN:-}" ]]; then
@@ -394,6 +424,7 @@ _isovm_boot_installed() {  # <timeout> [expected slot]
   trap - EXIT
   [[ "$result" == OK:* ]] || die "iso-install: the installed disk did not boot (${boot_log})"
   (( ISOVM_CONSOLE_RC == 0 )) || die "iso-install: --console-exec command failed (rc=${ISOVM_CONSOLE_RC})"
+  (( ISOVM_CONSOLE_GET_RC == 0 )) || die "iso-install: --console-get failed (rc=${ISOVM_CONSOLE_GET_RC})"
   (( ISOVM_SCREEN_RC == 0 )) || die "iso-install: --first-screen: nothing was drawn on the screen (${ISOVM_FIRST_SCREEN%%:*})"
 }
 
@@ -429,7 +460,7 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
   local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot=""
   while (( $# )); do
     case "$1" in
@@ -448,6 +479,7 @@ cmd_iso_install() {
       --console-exec=*) ISOVM_CONSOLE_EXEC="${1#*=}" ;;
       --console-timeout=*) ISOVM_CONSOLE_TIMEOUT="${1#*=}" ;;
       --console-put=*) ISOVM_CONSOLE_PUT="${ISOVM_CONSOLE_PUT:+${ISOVM_CONSOLE_PUT} }${1#*=}" ;;
+      --console-get=*) ISOVM_CONSOLE_GET="${ISOVM_CONSOLE_GET:+${ISOVM_CONSOLE_GET} }${1#*=}" ;;
       --expect-tpm-unlock) ISOVM_EXPECT_TPM_UNLOCK=1 ;;
       --first-screen=*) ISOVM_FIRST_SCREEN="${1#*=}" ;;
       *) die "$usage" ;;

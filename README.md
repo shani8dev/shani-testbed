@@ -523,7 +523,10 @@ virtio could never show: `virtio_blk` is built in. OVMF has no UAS driver, so a
 was found"); boot it with `--boot-only --boot-disk-bus=usb`.
 With `--console-exec`, this is
 how a check sees what only a real boot shows: `systemd.volatile=state`'s
-empty `/var`, the real kernel, the TPM. Under TCG keep the host otherwise
+empty `/var`, the real kernel, the TPM. `--console-get=REMOTE:LOCAL` brings a
+file back out of that same boot (base64 over hvc0), which is how to capture a
+real Wayland compositor's own screenshot: QMP screendump sees the VGA console,
+not the DRM framebuffer niri paints. Under TCG keep the host otherwise
 idle: a loaded host stalls the guest kernel in timer calibration
 (`tsc: Unable to calibrate against PIT`). Uses KVM when present; under
 TCG (this host) the live boot takes ~80 s, the install ~23 min, the
