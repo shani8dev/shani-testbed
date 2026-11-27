@@ -124,5 +124,19 @@ python3 "$VP" content "$TMP/window.ppm" >/dev/null; [[ $? -eq 0 ]] \
   && ok "a frame with a window has content (exit 0)" \
   || no "content window" "a frame with a window on it was called blank"
 
+# 8. MIN_SPREAD can say no to a frame the default accepts. A firmware boot's
+#    first console lines have a nonzero spread, so --first-screen waiting for
+#    the UI needs a threshold that rejects them. The same 230-spread frame
+#    passes at 200 and fails at 400 - the argument is actually consulted.
+python3 "$VP" content "$TMP/window.ppm" 200 >/dev/null; [[ $? -eq 0 ]] \
+  && ok "a window frame passes a 200 spread floor" \
+  || no "strict content" "min_spread=200 rejected a 230-spread frame"
+python3 "$VP" content "$TMP/window.ppm" 400 >/dev/null; [[ $? -eq 2 ]] \
+  && ok "the same frame fails a 400 spread floor" \
+  || no "strict content control" "min_spread=400 accepted a 230-spread frame - the floor is ignored"
+python3 "$VP" content "$TMP/cursor.ppm" 200 >/dev/null; [[ $? -eq 2 ]] \
+  && ok "a cursor-sized mark is not mistaken for a UI" \
+  || no "strict content cursor" "a tiny mark passed a UI-level spread floor"
+
 printf '\n%d ok, %d failed\n' "$pass_n" "$fail_n"
 [[ $fail_n -eq 0 ]]

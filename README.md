@@ -495,11 +495,13 @@ container). `iso-install -p <profile> --iso=<iso-latest|iso-stable|date|file>`:
    `disk/iso-install-boot-console.log` through systemd-stub's SMBIOS
    kernel-cmdline-extra (`console=ttyS0`, the only change to the system).
 
-`--first-screen=FILE.ppm[:SECS]` (with `--boot-only`) keeps what a person
-sees on the first switch-on: screendumps until the picture settles and is not
-one flat colour, saved as FILE. A boot splash left on screen also "draws
-something", so pair it with `--console-exec` waiting for that desktop's first
-setup process - `gate` does both (`iso:first-screen`: `qs -c shani-setup`,
+`--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]` (with `--boot-only`) keeps what a
+person sees on the first switch-on: screendumps until the picture settles and
+its pixel spread exceeds MIN_SPREAD (default 16), saved as FILE. A boot splash
+or two lines of console text also "draws something" (niri/greetd logs measured
+spread 34), so pair it with `--console-exec` waiting for that desktop's first
+setup process and raise MIN_SPREAD when the frame must show the UI - `gate` does
+the process wait (`iso:first-screen`: `qs -c shani-setup`,
 `gnome-initial-setup`, `plasma-setup`), before any check adds an account.
 
 Not covered: clicking the os-installer GUI pages (they only collect the

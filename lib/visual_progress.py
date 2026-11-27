@@ -171,14 +171,17 @@ STABLE_RUN = 2
 CONTENT_SPREAD = 16
 
 
-def content(path: str, grid: int = GRID) -> dict:
+def content(path: str, grid: int = GRID, min_spread: int = CONTENT_SPREAD) -> dict:
     """Is anything drawn on this frame, or is it one flat colour? The question
     a first-boot screenshot has to answer before anyone looks at it: a display
     manager that died leaves a black (or plain background) screen, and a
-    screenshot of that "succeeds" as well as one of the setup."""
+    screenshot of that "succeeds" as well as one of the setup.
+
+    Boot text also has a nonzero spread (two niri/greetd lines: 34). A caller
+    waiting for a UI raises min_spread so log-only frames do not count."""
     cells, width, height = thumbnail(path, grid)
     spread = max(cells) - min(cells)
-    return {"verdict": "content" if spread > CONTENT_SPREAD else "blank",
+    return {"verdict": "content" if spread > min_spread else "blank",
             "spread": spread, "width": width, "height": height}
 
 
@@ -207,9 +210,14 @@ def settled(frame_paths: "list[str]", stable_run: int = STABLE_RUN, grid: int = 
 
 
 def main(argv: "list[str]") -> int:
-    if argv[:1] == ["content"] and len(argv) == 2:
+    if argv[:1] == ["content"] and len(argv) in (2, 3):
         try:
-            result = content(argv[1])
+            minimum = int(argv[2]) if len(argv) == 3 else CONTENT_SPREAD
+        except ValueError:
+            sys.stderr.write("visual_progress: content MIN_SPREAD must be an integer\n")
+            return 64
+        try:
+            result = content(argv[1], min_spread=minimum)
         except (OSError, PPMError) as exc:
             sys.stderr.write(f"visual_progress: {exc}\n")
             return 65
@@ -232,6 +240,7 @@ def main(argv: "list[str]") -> int:
     if len(argv) != 3 or argv[0] not in ("compare", "assert-changed"):
         sys.stderr.write(
             "usage: visual_progress.py compare|assert-changed BEFORE.ppm AFTER.ppm\n"
+            "       visual_progress.py content FRAME.ppm [MIN_SPREAD]\n"
             "       visual_progress.py settled FRAME1.ppm FRAME2.ppm FRAME3.ppm [...]\n")
         return 64
     try:
