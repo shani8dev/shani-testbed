@@ -62,6 +62,20 @@ for i, box in enumerate([(0, 0, 40, 40), (0, 0, 120, 120), (0, 0, 200, 200),
 for i in range(5):
     ppm(f"churn{i}.ppm", (0, 0, 30 + i * 40, 30 + i * 40, (240, 240, 240)))
 open(f"{d}/bad.ppm", "wb").write(b"not a ppm at all")
+# The real failed vmspawn capture: 5 colours, ~99.5% black, spread 34. It has
+# "content", but no greeter could have painted a handful of glyph pixels.
+px = bytearray(bytes((0, 0, 0)) * (W * H))
+for i in range(0, 700, 3):
+    px[i * 3 : i * 3 + 3] = bytes(((170, 170, 170), (85, 85, 85), (0, 0, 170), (0, 170, 0), (170, 0, 0))[i % 5])
+with open(f"{d}/console.ppm", "wb") as f:
+    f.write(b"P6\n%d %d\n255\n" % (W, H)); f.write(bytes(px))
+# A UI: many colours in large blocks, not glyph-sized specks.
+px = bytearray()
+for y in range(H):
+    for x in range(W):
+        px += bytes(((x * 5) % 256, (y * 7) % 256, ((x + y) * 3) % 256))
+with open(f"{d}/shell.ppm", "wb") as f:
+    f.write(b"P6\n%d %d\n255\n" % (W, H)); f.write(bytes(px))
 PY
 
 field() { python3 "$VP" compare "$1" "$2" | python3 -c "import json,sys;print(json.load(sys.stdin)[\"$3\"])"; }
@@ -137,6 +151,18 @@ python3 "$VP" content "$TMP/window.ppm" 400 >/dev/null; [[ $? -eq 2 ]] \
 python3 "$VP" content "$TMP/cursor.ppm" 200 >/dev/null; [[ $? -eq 2 ]] \
   && ok "a cursor-sized mark is not mistaken for a UI" \
   || no "strict content cursor" "a tiny mark passed a UI-level spread floor"
+
+# 9. ui: the console frame that used to pass as a screenshot must go red, and a
+#    UI frame must go green. Both directions are asserted, not just the green.
+python3 "$VP" ui "$TMP/console.ppm" >/dev/null; [[ $? -eq 2 ]] \
+  && ok "a glyph-on-black console frame is not a UI (exit 2)" \
+  || no "ui console" "a VGA console frame was accepted as a UI screenshot"
+python3 "$VP" ui "$TMP/shell.ppm" >/dev/null; [[ $? -eq 0 ]] \
+  && ok "a compositor-like frame is a UI (exit 0)" \
+  || no "ui shell" "a real UI-shaped frame was refused - the guard cannot pass"
+python3 "$VP" ui "$TMP/bad.ppm" >/dev/null 2>&1; [[ $? -eq 65 ]] \
+  && ok "a malformed frame is a ui error, not a console verdict" \
+  || no "ui bad input" "a non-PPM did not exit 65"
 
 printf '\n%d ok, %d failed\n' "$pass_n" "$fail_n"
 [[ $fail_n -eq 0 ]]

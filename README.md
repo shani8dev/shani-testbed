@@ -627,8 +627,41 @@ Screenshot mode keeps the serial console and adds a VirtIO GPU and a private
 QMP socket to the QEMU process started by vmspawn. It installs both VirtIO
 display packages in the throwaway builder container. The delay (20 seconds
 by default) gives the graphical session time to start after the boot marker.
-The PPM shows whichever screen the guest is displaying when it is captured.
-Inspect it to confirm that the expected session painted.
+The PPM is checked before success is reported: a frame of VGA text (a handful
+of glyph colours on a nearly black screen) FAILS the command rather than being
+passed off as the greeter. `visual_progress.py ui` is the discriminator.
+
+QMP cannot show the compositor's own output on this guest: fbcon holds the
+virtio-vga scanout even while niri runs. For the real first screen, capture it
+inside the boot with niri's own Wayland socket and bring the PNG out over hvc0:
+
+```bash
+cd ../shani-install-media
+./run_in_container.sh build.sh test iso-install -p gnome --boot-only --iso=iso-latest \
+  --boot-gpu=virtio \
+  --console-put=/opt/shani-testbed/boot-probes/greeter-screen.sh:/tmp/gs.sh \
+  --console-exec="bash /tmp/gs.sh /tmp/greeter.png" \
+  --console-get=/tmp/greeter.png:$HOME/greeter.png --boot-timeout=900
+```
+
+`--boot-gpu=virtio` matters: the default `-vga std` gives a DRM card but **no
+render node**, and measured boots then showed niri with no Wayland socket at
+all. `boot-probes/greeter-screen.sh` finds the greeter user's `XDG_RUNTIME_DIR`
+and `WAYLAND_DISPLAY` (bare `grim` in the debug shell says `no wl_output`
+because it has neither), waits for the socket (the serial login prompt comes
+first under TCG), reads `niri msg -j outputs`, and exits non-zero unless `grim`
+wrote a substantial PNG. `tests/greeter-screen-results.sh` proves both
+directions without a boot. No nested compositor or Weston is involved; this is
+the greeter niri started through greetd.
+
+**Measured limit (2026-11-27).** On this QEMU host even with a render node and
+a connected `Virtual-1`, the real greetd niri has a Wayland socket and
+`qs -c shani-setup`, but `niri msg -j outputs` stays `{}` and `grim` answers
+`no wl_output`. VNC scanout and an explicit `debug.render-drm-device` did not
+change it. So the probe FAILs and no UI PNG is returned: that is the honest
+answer, not a console frame renamed as a greeter screenshot. The guest's
+compositor-side reason is still open; a VM with working DRM output should let
+this same command capture the real setup screen.
 
 #### `--commit`: keep the guest's writes (opt-in)
 
