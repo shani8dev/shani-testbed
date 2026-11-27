@@ -50,7 +50,9 @@ cmd_vmspawn() {
     echo "  test-env/test.sh vmspawn [--image=PATH|--iso=PATH] [--timeout=SECS]" >&2
     exit 2
   fi
-  local image="" iso="" timeout=1200 tpm=yes secure_boot=no force=0 commit=0 arg
+  # Under TCG a niri boot reached its login prompt at the very end of a
+  # 900-second wait - the machine was up, the harness gave up first.
+  local image="" iso="" timeout=1800 tpm=yes secure_boot=no force=0 commit=0 arg
   local until_re='login:|Reached target .*(Multi-User|Graphical)'
   local fail_re='Kernel panic|You are in emergency mode|Entering emergency mode|dracut-initqueue.*timeout|Failed to mount /sysroot'
   for arg in "$@"; do
