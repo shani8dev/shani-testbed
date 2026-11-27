@@ -116,7 +116,13 @@ cmd_vmspawn() {
   [[ "$state" == running || "$state" == degraded ]] || _vmspawn_die "container systemd did not come up (${state:-none})"
 
   log "installing qemu-base edk2-ovmf swtpm openssh (cached after the first run)..."
-  docker exec "$VMSPAWN_CONTAINER" pacman -Sy --noconfirm --needed qemu-base edk2-ovmf swtpm openssh >/dev/null \
+  # -Sy only is not enough: upstream's openssl 4 moved while this builder image
+  # still held packages built against libcrypto.so=3, so pacman refused the
+  # transaction ("installing openssl breaks dependency ... required by
+  # curl/pacman/sudo") and every vmspawn boot died before starting. -Syu takes
+  # the whole container forward together; it is throwaway, so no host state is
+  # changed.
+  docker exec "$VMSPAWN_CONTAINER" pacman -Syu --noconfirm --needed qemu-base edk2-ovmf swtpm openssh >/dev/null \
     || _vmspawn_die "installing qemu/ovmf/swtpm failed"
   docker exec "$VMSPAWN_CONTAINER" qemu-img create -q -f qcow2 -F raw -b "/src/$(basename "$src")" "$overlay" \
     || _vmspawn_die "could not create the qcow2 overlay"
