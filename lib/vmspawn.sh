@@ -2,7 +2,7 @@
 #
 #   vmspawn [--image=PATH | --iso=PATH] [--timeout=SECS] [--until=REGEX]
 #           [--fail=REGEX] [--tpm=yes|no] [--secure-boot=no|yes] [--force]
-#           [--commit]
+#           [--commit] [--screenshot=FILE.ppm] [--screenshot-delay=S]
 #
 # THE GUEST'S WRITES ARE DISCARDED UNLESS YOU PASS --commit.
 #
@@ -52,7 +52,7 @@ cmd_vmspawn() {
   fi
   # Under TCG a niri boot reached its login prompt at the very end of a
   # 900-second wait - the machine was up, the harness gave up first.
-  local image="" iso="" timeout=1800 tpm=yes secure_boot=no force=0 commit=0 arg
+  local image="" iso="" timeout=1800 tpm=yes secure_boot=no force=0 commit=0 screenshot="" screenshot_delay=20 arg
   local until_re='login:|Reached target .*(Multi-User|Graphical)'
   local fail_re='Kernel panic|You are in emergency mode|Entering emergency mode|dracut-initqueue.*timeout|Failed to mount /sysroot'
   for arg in "$@"; do
@@ -66,11 +66,14 @@ cmd_vmspawn() {
       --secure-boot=*) secure_boot="${arg#--secure-boot=}" ;;
       --force)         force=1 ;;
       --commit)         commit=1 ;;
-      *) _vmspawn_die "usage: vmspawn [--image=PATH|--iso=PATH] [--timeout=SECS] [--until=REGEX] [--fail=REGEX] [--tpm=yes|no] [--secure-boot=no|yes] [--force] [--commit]" ;;
+      --screenshot=*)   screenshot="${arg#--screenshot=}" ;;
+      --screenshot-delay=*) screenshot_delay="${arg#--screenshot-delay=}" ;;
+      *) _vmspawn_die "usage: vmspawn [--image=PATH|--iso=PATH] [--timeout=SECS] [--until=REGEX] [--fail=REGEX] [--tpm=yes|no] [--secure-boot=no|yes] [--force] [--commit] [--screenshot=FILE.ppm] [--screenshot-delay=S]" ;;
     esac
   done
   [[ -n "$image" && -n "$iso" ]] && _vmspawn_die "--image and --iso are mutually exclusive"
   [[ "$timeout" =~ ^[0-9]+$ ]] || _vmspawn_die "--timeout must be seconds"
+  [[ "$screenshot_delay" =~ ^[0-9]+$ ]] || _vmspawn_die "--screenshot-delay must be seconds"
   command -v docker >/dev/null || _vmspawn_die "docker is required"
 
   local src
@@ -90,7 +93,20 @@ cmd_vmspawn() {
   mkdir -p "$DATA_DIR" "$pacman_cache"
 
   VMSPAWN_CONTAINER="shanios-vmspawn-$$"
-  trap 'docker rm -f "$VMSPAWN_CONTAINER" >/dev/null 2>&1 || true' EXIT
+  VMSPAWN_CAPTURE_DIR=""
+  trap 'docker rm -f "$VMSPAWN_CONTAINER" >/dev/null 2>&1 || true; [[ -z "$VMSPAWN_CAPTURE_DIR" ]] || rm -rf -- "$VMSPAWN_CAPTURE_DIR"' EXIT
+  local -a capture_mount=() qemu_env=() extra_packages=()
+  if [[ -n "$screenshot" ]]; then
+    screenshot=$(realpath -m "$screenshot")
+    [[ "$screenshot" == *.ppm ]] || _vmspawn_die "--screenshot requires a .ppm path"
+    VMSPAWN_CAPTURE_DIR=$(mktemp -d /tmp/shani-vm-capture.XXXXXX)
+    capture_mount=(-v "${VMSPAWN_CAPTURE_DIR}:${VMSPAWN_CAPTURE_DIR}")
+    extra_packages=(qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga)
+    # Read-only console mode keeps serial logging and suppresses the host GUI.
+    # A guest GPU and QMP socket let it draw and hand us its framebuffer anyway.
+    qemu_env=(-e "SYSTEMD_VMSPAWN_QEMU_EXTRA=-device virtio-vga -qmp unix:${VMSPAWN_CAPTURE_DIR}/qmp.sock,server=on,wait=off")
+    log "capture socket: ${VMSPAWN_CAPTURE_DIR}/qmp.sock"
+  fi
   log "vmspawn: ${src} (kvm=${kvm} tpm=${tpm} secure-boot=${secure_boot} timeout=${timeout}s)"
   log "console: ${log_file}"
   # The source is bind-mounted read-only so a boot cannot scribble on the image
@@ -105,7 +121,7 @@ cmd_vmspawn() {
   docker run -d --name "$VMSPAWN_CONTAINER" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /tmp \
     -v "$(dirname "$src"):/src:${src_ro}" -v "${pacman_cache}:/var/cache/pacman/pkg" "${kvm_dev[@]}" \
-    --user root --entrypoint /usr/lib/systemd/systemd "$builder" >/dev/null \
+    "${capture_mount[@]}" --user root --entrypoint /usr/lib/systemd/systemd "$builder" >/dev/null \
     || _vmspawn_die "could not start the systemd container"
   [[ -n "$src_mode" ]] && log "vmspawn: source bind mounted rw$src_mode"
 
@@ -124,7 +140,7 @@ cmd_vmspawn() {
   # curl/pacman/sudo") and every vmspawn boot died before starting. -Syu takes
   # the whole container forward together; it is throwaway, so no host state is
   # changed.
-  docker exec "$VMSPAWN_CONTAINER" pacman -Syu --noconfirm --needed qemu-base edk2-ovmf swtpm openssh >/dev/null \
+  docker exec "$VMSPAWN_CONTAINER" pacman -Syu --noconfirm --needed qemu-base edk2-ovmf swtpm openssh "${extra_packages[@]}" >/dev/null \
     || _vmspawn_die "installing qemu/ovmf/swtpm failed"
   docker exec "$VMSPAWN_CONTAINER" qemu-img create -q -f qcow2 -F raw -b "/src/$(basename "$src")" "$overlay" \
     || _vmspawn_die "could not create the qcow2 overlay"
@@ -134,7 +150,7 @@ cmd_vmspawn() {
   # trailing newline, and a line-buffered filter (the first version used sed)
   # holds that partial line until the pipe closes, so --until could never
   # match it. ANSI escapes are stripped only when printing the summary.
-  docker exec "$VMSPAWN_CONTAINER" systemd-vmspawn --kvm="$kvm" --tpm="$tpm" --secure-boot="$secure_boot" \
+  docker exec "${qemu_env[@]}" "$VMSPAWN_CONTAINER" systemd-vmspawn --kvm="$kvm" --tpm="$tpm" --secure-boot="$secure_boot" \
       --register=no --console=read-only --cpus=4 --ram=4G --image-format=qcow2 -i "$overlay" 2>&1 \
     | stdbuf -o0 tr -d '\r' >> "$log_file" &
   local vm_pid=$! start rc=1 result
@@ -147,6 +163,23 @@ cmd_vmspawn() {
     sleep 3
   done
   local elapsed=$(( $(date +%s) - start ))
+  local capture_rc=0
+  if [[ -n "$screenshot" ]]; then
+    (( rc != 0 )) || sleep "$screenshot_delay"
+    if [[ -S "${VMSPAWN_CAPTURE_DIR}/qmp.sock" ]]; then
+      local frame="${VMSPAWN_CAPTURE_DIR}/frame.ppm"
+      if docker exec -i "$VMSPAWN_CONTAINER" python3 - screendump "${VMSPAWN_CAPTURE_DIR}/qmp.sock" "$frame" < "${LIB_DIR}/qmp_client.py" \
+         && [[ -s "$frame" ]] && cp -- "$frame" "$screenshot"; then
+        log "vmspawn framebuffer: $screenshot"
+      else
+        warn "vmspawn: could not capture the framebuffer"
+        capture_rc=1
+      fi
+    else
+      warn "vmspawn: QMP capture socket never appeared"
+      capture_rc=1
+    fi
+  fi
   docker exec "$VMSPAWN_CONTAINER" pkill -f qemu-system >/dev/null 2>&1 || true
   kill "$vm_pid" 2>/dev/null || true
 
@@ -213,5 +246,5 @@ cmd_vmspawn() {
   sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$log_file" \
     | grep -aE 'Linux version|systemd-boot|Welcome to|tpm0|Trusted Platform|Reached target|login:|emergency|panic' \
     | cut -c1-140 | tail -12 | sed 's/^/  | /' || true
-  return "$rc"
+  (( rc == 0 && capture_rc == 0 ))
 }

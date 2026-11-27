@@ -53,7 +53,15 @@ case "${1:-}" in
   run) exit 0 ;;                       # -d --name ... (container up)
   rm)  exit 0 ;;                       # the EXIT trap
   exec)
-    shift 2                            # drop `exec <container>`
+    shift
+    capture_socket=""
+    while [[ "${1:-}" == -* ]]; do
+      case "$1" in
+        -e) capture_socket="${2##*unix:}"; capture_socket="${capture_socket%%,*}"; shift 2 ;;
+        -i) shift ;;
+      esac
+    done
+    shift                              # container name
     case "${1:-}" in
       systemctl)  echo running; exit 0 ;;            # the container-is-up probe
       pacman)     exit 0 ;;                           # qemu-base edk2-ovmf swtpm openssh
@@ -65,7 +73,14 @@ case "${1:-}" in
           commit) printf 'COMMIT %s\n' "${*: -1}"  >> "$REC"
                   exit "${SHANIOS_TEST_COMMIT_RC:-0}" ;;
         esac ;;
+      python3)
+        # Prove the host receives the QMP dump and only then reports success.
+        printf 'P6\n1 1\n255\n\xff\x00\x00' > "${*: -1}"
+        exit 0 ;;
       systemd-vmspawn)
+        if [[ -n "$capture_socket" && "${SHANIOS_TEST_NO_CAPTURE:-0}" == 0 ]]; then
+          python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$capture_socket"
+        fi
         # Matches cmd_vmspawn's default --until ('login:'), then lingers so the
         # poll loop greps the console log before the pipeline can be reaped.
         echo "Welcome to Shanios login:"; sleep 6; exit 0 ;;
@@ -96,6 +111,7 @@ run_vmspawn() {
     INSTALL_IMG="'"$IMG"'"
     DATA_DIR="'"$TMP"'/disk"
     REPO_ROOT="'"$TMP"'"
+    LIB_DIR="'"$ROOT"'/lib"
     SHANIOS_TEST_BUILDER_IMAGE=builder:test
     source "'"$ROOT"'/lib/vmspawn.sh"
     cmd_vmspawn "$@"
@@ -178,6 +194,19 @@ check "--commit's commit is the plain commit form" \
 OUT="$(run_vmspawn --image="$IMG" --timeout=60)"
 check "without --commit the source stays mounted read-only" \
   "$(grep -c '/src:ro' "$TMP/rec" 2>/dev/null || true)" "1"
+
+: > "$TMP/rec"
+OUT="$(run_vmspawn --image="$IMG" --screenshot="$TMP/frame.ppm" --screenshot-delay=0)"
+check "capture mode installs both virtio display modules" \
+  "$(grep -c 'pacman .*qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga' "$TMP/rec" || true)" "1"
+check "capture mode passes graphics and a private QMP socket through vmspawn" \
+  "$(grep -c 'SYSTEMD_VMSPAWN_QEMU_EXTRA=-device virtio-vga -qmp unix:.* systemd-vmspawn ' "$TMP/rec" || true)" "1"
+check "capture mode returns success with a framebuffer" "$(grep -c '^RC=0$' <<<"$OUT")" "1"
+check "capture file returned to the host" "$(head -1 "$TMP/frame.ppm" 2>/dev/null || true)" "P6"
+
+OUT="$(SHANIOS_TEST_NO_CAPTURE=1 run_vmspawn --image="$IMG" --screenshot="$TMP/missing.ppm" --screenshot-delay=0)"
+check "boot without a capture socket fails screenshot mode" "$(grep -c '^RC=1$' <<<"$OUT")" "1"
+check "failed capture leaves no output file" "$(test -e "$TMP/missing.ppm" && echo yes || echo no)" "no"
 
 echo
 echo "${pass} passed, ${fail} failed"

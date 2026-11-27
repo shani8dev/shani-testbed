@@ -616,6 +616,20 @@ written to it and no new files appear in `disk/` apart from the console log.
 It is the tool for what nspawn can't show: boot-entry selection and the
 `+3-0` hard-failure fallback, TPM2 enrollment/unlock, and booting a rebuilt ISO.
 
+#### Capture the guest framebuffer
+
+```bash
+../shani-testbed/testbed vmspawn --tpm=no --until='login:|Reached target Graphical Interface' \
+    --screenshot=/tmp/niri.ppm --screenshot-delay=35
+```
+
+Screenshot mode keeps the serial console and adds a VirtIO GPU and a private
+QMP socket to the QEMU process started by vmspawn. It installs both VirtIO
+display packages in the throwaway builder container. The delay (20 seconds
+by default) gives the graphical session time to start after the boot marker.
+The PPM shows whichever screen the guest is displaying when it is captured.
+Inspect it to confirm that the expected session painted.
+
 #### `--commit`: keep the guest's writes (opt-in)
 
 The qcow2 overlay is **discarded on exit by default**, so the guest's writes
@@ -1401,7 +1415,7 @@ between the markers; edit the source and rerun the generator.
 | `gui` |  | Headless real-desktop check via OVMF+QMP+guest-agent | host (lib/gui.sh) | `harness_start` |
 | `watch` | `[--port=N] [--vnc-port=N]` | HOST-ONLY local page (default http://127.0.0.1:8090/) with a noVNC viewer for `qemu --vnc` | host (lib/qemu.sh) | `harness_start` |
 | `iso` |  | Boot a real installer ISO via OVMF | host (lib/qemu.sh) | `harness_run` |
-| `vmspawn` | `[--image=PATH\|--iso=PATH] [--timeout=S] [--until=RE] [--fail=RE] [--tpm=yes\|no] [--secure-boot=no\|yes] [--force]` | HOST-ONLY real UEFI boot (OVMF + systemd-boot + swtpm TPM) under systemd-vmspawn; works WITHOUT /dev/kvm | host (lib/vmspawn.sh) | `harness_run` |
+| `vmspawn` | `[--image=PATH\|--iso=PATH] [--timeout=S] [--until=RE] [--fail=RE] [--tpm=yes\|no] [--secure-boot=no\|yes] [--force] [--screenshot=FILE.ppm] [--screenshot-delay=S]` | HOST-ONLY real UEFI boot (OVMF + systemd-boot + swtpm TPM) under systemd-vmspawn; works WITHOUT /dev/kvm | host (lib/vmspawn.sh) | `harness_run` |
 | `web` | `<--url=URL \| --site=DIR [--path=/sub/]> [--expect=SEL] [--allow-host=H]... [--offline] [--spa=/path] [--crawl=N] [--devices=desktop,tablet,mobile] [--schemes=light,dark] [--budget-lcp=MS] [--budget-cls=N] [--ignore=RE] [--resolve=RULES]` | Real headless Chromium over the DevTools protocol (lib/web_client.py, stdlib Python): exceptions, console errors, failed loads, Chrome issues, CSP violations, egress allowlist, title/lang, accessible names, LCP/CLS, and on EVERY device (desktop 1280x800, tablet 820x1180 touch, mobile 390x844 touch - built in, default all three): its own load + errors, horizontal overflow, tap targets >= 24x24 px, full-page shots in light and dark - and the page's FEATURES used for real on each device (lib/web_features.py): hamburger menu, search + its shortcut, theme toggle + persistence + OS colour scheme, disclosures, dialogs, breadcrumbs, contents links, copy-code, back-to-top, reading progress, skip link, focus visibility / obscuring / traps, print, contrast in light and dark, reflow at 320 px, text spacing, reduced motion, landmarks, headings, ids, labels, head metadata, robots/sitemap/404 (--no-features: off) | container (lib/web.sh) | `harness_run` |
 | `slot-diff` | `[--from=blue\|green] [--to=blue\|green] [--json=FILE]` | What moving between the slots changes, from the two roots on disk: packages (+/-/~), sonames that disappear, units and their enablement, changed /etc defaults, kernel | container (lib/slotdiff.sh) | `harness_run` |
 | `clean` |  | Unmount everything and detach install.img's loop device | container (lib/disk.sh) | `harness_run` |
