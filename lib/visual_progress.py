@@ -30,11 +30,14 @@ Usage:
     visual_progress.py compare BEFORE.ppm AFTER.ppm      # prints a JSON verdict
     visual_progress.py assert-changed BEFORE.ppm AFTER.ppm  # exit 0 changed, 2 same
     visual_progress.py content FRAME.ppm                  # exit 0 something drawn, 2 blank
+    visual_progress.py ui FRAME.ppm                       # exit 0 a UI, 2 a text console
 """
+
 from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 
 #: Thumbnail edge. 16 gives a 256-bit hash - fine enough to place a change on the
 #: screen, coarse enough that a cursor blink or a clock tick does not trip it.
@@ -56,14 +59,14 @@ class PPMError(ValueError):
 def _read_token(data: bytes, pos: int) -> "tuple[bytes, int]":
     """One whitespace-delimited header token from `pos`, skipping '#' comments."""
     n = len(data)
-    while pos < n and data[pos:pos + 1].isspace():
+    while pos < n and data[pos : pos + 1].isspace():
         pos += 1
-    if pos < n and data[pos:pos + 1] == b"#":
-        while pos < n and data[pos:pos + 1] not in (b"\n", b"\r"):
+    if pos < n and data[pos : pos + 1] == b"#":
+        while pos < n and data[pos : pos + 1] not in (b"\n", b"\r"):
             pos += 1
         return _read_token(data, pos)
     start = pos
-    while pos < n and not data[pos:pos + 1].isspace():
+    while pos < n and not data[pos : pos + 1].isspace():
         pos += 1
     return data[start:pos], pos
 
@@ -85,9 +88,11 @@ def load_ppm(path: str) -> "tuple[int, int, bytes]":
     if maxval != 255:
         raise PPMError(f"{path} maxval {maxval} unsupported; expected 255")
     pos += 1  # the single whitespace byte after maxval, before the pixels
-    pixels = data[pos:pos + width * height * 3]
+    pixels = data[pos : pos + width * height * 3]
     if len(pixels) < width * height * 3:
-        raise PPMError(f"{path} is truncated: {len(pixels)} of {width * height * 3} pixel bytes")
+        raise PPMError(
+            f"{path} is truncated: {len(pixels)} of {width * height * 3} pixel bytes"
+        )
     return width, height, pixels
 
 
@@ -100,11 +105,17 @@ def thumbnail(path: str, grid: int = GRID) -> "tuple[list[int], int, int]":
         raise PPMError(f"{path} has a zero dimension")
     cells = []
     for gy in range(grid):
-        y0, y1 = gy * height // grid, max(gy * height // grid + 1, (gy + 1) * height // grid)
+        y0, y1 = (
+            gy * height // grid,
+            max(gy * height // grid + 1, (gy + 1) * height // grid),
+        )
         # Sample a bounded number of rows/cols per cell so a 4K frame stays cheap.
         ys = range(y0, y1, max(1, (y1 - y0) // 4 or 1))
         for gx in range(grid):
-            x0, x1 = gx * width // grid, max(gx * width // grid + 1, (gx + 1) * width // grid)
+            x0, x1 = (
+                gx * width // grid,
+                max(gx * width // grid + 1, (gx + 1) * width // grid),
+            )
             xs = range(x0, x1, max(1, (x1 - x0) // 4 or 1))
             total = count = 0
             for y in ys:
@@ -145,9 +156,15 @@ def _region(moved_cells: "list[tuple[int, int]]", grid: int, width: int, height:
 def compare(before_path: str, after_path: str, grid: int = GRID) -> dict:
     """How much the screen changed between two PPM frames, where, and a verdict."""
     a, _aw, _ah = thumbnail(before_path, grid)
-    b, width, height = thumbnail(after_path, grid)  # the "after" frame is the screen now
+    b, width, height = thumbnail(
+        after_path, grid
+    )  # the "after" frame is the screen now
     hamming = bin(_ahash(a) ^ _ahash(b)).count("1")
-    moved_cells = [(i % grid, i // grid) for i, (x, y) in enumerate(zip(a, b)) if abs(x - y) > CELL_DELTA]
+    moved_cells = [
+        (i % grid, i // grid)
+        for i, (x, y) in enumerate(zip(a, b))
+        if abs(x - y) > CELL_DELTA
+    ]
     fraction = len(moved_cells) / len(a)
     changed = hamming >= HAMMING_FLOOR or fraction >= FRACTION_FLOOR
     region, center = _region(moved_cells, grid, width, height)
@@ -181,8 +198,47 @@ def content(path: str, grid: int = GRID, min_spread: int = CONTENT_SPREAD) -> di
     waiting for a UI raises min_spread so log-only frames do not count."""
     cells, width, height = thumbnail(path, grid)
     spread = max(cells) - min(cells)
-    return {"verdict": "content" if spread > min_spread else "blank",
-            "spread": spread, "width": width, "height": height}
+    return {
+        "verdict": "content" if spread > min_spread else "blank",
+        "spread": spread,
+        "width": width,
+        "height": height,
+    }
+
+
+#: A captured frame is refused as a UI when it looks like the VGA TEXT console:
+#: a handful of glyph colours on an almost-uniform background. Measured on a
+#: real failed boot: 5 colours, 99.5% black, spread 34 - `content` saw "content"
+#: and the harness passed a console frame off as the greeter. A real shell has
+#: large blocks and many colours; requiring both keeps a flat dark UI plausible.
+UI_COLORS = 32
+UI_DOMINANT = 0.9
+UI_SPREAD = 32
+
+
+def ui(path: str) -> dict:
+    """Is this frame a compositor UI, or just the VGA console? A dependency-free
+    guard for screenshot modes: a frame that cannot show the UI must not pass
+    as one. Sampling every fourth pixel keeps a 4K capture cheap."""
+    width, height, px = load_ppm(path)
+    count = width * height
+    samples = Counter(px[i : i + 3] for i in range(0, count * 3, 12))
+    colors = len(samples)
+    dominant = max(samples.values()) / sum(samples.values())
+    cells, _, _ = thumbnail(path)
+    spread = max(cells) - min(cells)
+    verdict = (
+        "ui"
+        if (colors >= UI_COLORS and spread > CONTENT_SPREAD)
+        or (colors >= 8 and dominant <= UI_DOMINANT and spread > UI_SPREAD)
+        else "console"
+    )
+    return {
+        "verdict": verdict,
+        "colors": colors,
+        "dominant": round(dominant, 4),
+        "spread": spread,
+    }
 
 
 def settled(frame_paths: "list[str]", stable_run: int = STABLE_RUN, grid: int = GRID):
@@ -223,11 +279,20 @@ def main(argv: "list[str]") -> int:
             return 65
         print(json.dumps(result))
         return 0 if result["verdict"] == "content" else 2
+    if argv[:1] == ["ui"] and len(argv) == 2:
+        try:
+            result = ui(argv[1])
+        except (OSError, PPMError) as exc:
+            sys.stderr.write(f"visual_progress: {exc}\n")
+            return 65
+        print(json.dumps(result))
+        return 0 if result["verdict"] == "ui" else 2
     if argv[:1] == ["settled"]:
         paths = argv[1:]
         if len(paths) < STABLE_RUN + 1:
             sys.stderr.write(
-                "usage: visual_progress.py settled FRAME1.ppm FRAME2.ppm FRAME3.ppm [...]\n")
+                "usage: visual_progress.py settled FRAME1.ppm FRAME2.ppm FRAME3.ppm [...]\n"
+            )
             return 64
         try:
             where = settled(paths)
@@ -241,7 +306,9 @@ def main(argv: "list[str]") -> int:
         sys.stderr.write(
             "usage: visual_progress.py compare|assert-changed BEFORE.ppm AFTER.ppm\n"
             "       visual_progress.py content FRAME.ppm [MIN_SPREAD]\n"
-            "       visual_progress.py settled FRAME1.ppm FRAME2.ppm FRAME3.ppm [...]\n")
+            "       visual_progress.py ui FRAME.ppm\n"
+            "       visual_progress.py settled FRAME1.ppm FRAME2.ppm FRAME3.ppm [...]\n"
+        )
         return 64
     try:
         result = compare(argv[1], argv[2])

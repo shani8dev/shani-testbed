@@ -5,6 +5,7 @@
 #               [--encrypted] [--live-timeout=S] [--install-timeout=S]
 #               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES]
 #               [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS]
+#               [--boot-gpu=std|virtio]
 #
 # --boot-only: skip 1-2 and boot the disk the last iso-install installed,
 # with its NVRAM and TPM state (debugging the firmware boot without a
@@ -33,6 +34,12 @@
 # rollback continue on the firmware-installed disk (`gate` does).
 
 ISOVM_DIR_NAME="isovm"
+
+# `-vga std` gives the guest only card0 and NO render node. A virtio-vga card
+# on its own becomes card1 and niri finds no output on it. Keep the std card
+# as card0 (the one niri probes) AND add virtio-vga for its render node.
+# QMP screendump still sees card0, so this is also the scanout we can capture.
+ISOVM_GPU_ARGS=(-vga std)
 
 _isovm_tools() {
   local missing=()
@@ -163,7 +170,7 @@ _isovm_start() {
     -qmp "unix:${ISOVM}/qmp.sock,server=on,wait=off" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -chardev "socket,id=ser0,path=${ISOVM}/serial.sock,server=on,wait=off,logfile=${console}" -serial chardev:ser0 \
-    -vga std -display none -monitor none \
+    "${ISOVM_GPU_ARGS[@]}" -display none -monitor none \
     >"${ISOVM}/qemu-${label}.log" 2>&1 9>&- &
   ISOVM_PID=$!
 }
@@ -460,8 +467,8 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
-  local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot=""
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std
   while (( $# )); do
     case "$1" in
       -p) profile="${2:-}"; shift ;;
@@ -475,6 +482,7 @@ cmd_iso_install() {
       --disk-size=*) disk_size="${1#*=}" ;;
       --disk-bus=*) ISOVM_DISK_BUS="${1#*=}" ;;
       --boot-disk-bus=*) ISOVM_BOOT_DISK_BUS="${1#*=}" ;;
+      --boot-gpu=*) gpu="${1#*=}" ;;
       --expect-slot=*) expect_slot="${1#*=}" ;;
       --console-exec=*) ISOVM_CONSOLE_EXEC="${1#*=}" ;;
       --console-timeout=*) ISOVM_CONSOLE_TIMEOUT="${1#*=}" ;;
@@ -487,6 +495,16 @@ cmd_iso_install() {
     shift
   done
   [[ -n "$profile" && -n "$sel" ]] || die "$usage"
+  case "$gpu" in
+    std)    ISOVM_GPU_ARGS=(-vga std) ;;
+    virtio) ISOVM_GPU_ARGS=(-vga std -device virtio-vga)
+            # qemu-base in the builder image has no virtio display hardware;
+            # install it on demand (the container is --rm, only the cache
+            # persists), exactly as vmspawn's screenshot mode does.
+            pacman -S --needed --noconfirm qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga >/dev/null \
+              || die "iso-install: could not install the virtio display packages" ;;
+    *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio)" ;;
+  esac
 
   _isovm_tools
   _isovm_ovmf

@@ -210,7 +210,18 @@ cmd_vmspawn() {
       local frame="${VMSPAWN_CAPTURE_DIR}/frame.ppm"
       if docker exec -i "$VMSPAWN_CONTAINER" python3 - screendump "${VMSPAWN_CAPTURE_DIR}/qmp.sock" "$frame" < "${LIB_DIR}/qmp_client.py" \
          && [[ -s "$frame" ]] && cp -- "$frame" "$screenshot"; then
-        log "vmspawn framebuffer: $screenshot"
+        # A QMP screendump of this guest shows fbcon's text on the virtio-vga
+        # framebuffer even while niri runs: content/spread see "something drawn"
+        # in those few glyph pixels and used to call it a UI frame. A frame that
+        # cannot show the UI must fail here, not look like a captured greeter.
+        local verdict
+        verdict=$(python3 "${LIB_DIR}/visual_progress.py" ui "$screenshot" 2>&1 || true)
+        if [[ "$verdict" == *'"verdict": "ui"'* ]]; then
+          log "vmspawn framebuffer: $screenshot ($verdict)"
+        else
+          warn "vmspawn: captured $screenshot, but it is the VGA console, not a UI frame ($verdict)"
+          capture_rc=1
+        fi
       else
         warn "vmspawn: could not capture the framebuffer"
         capture_rc=1

@@ -66,7 +66,7 @@ case "${1:-}" in
       systemctl)  echo running; exit 0 ;;            # the container-is-up probe
       pacman)     exit 0 ;;                           # qemu-base edk2-ovmf swtpm openssh
       pkill)      exit 0 ;;                           # tearing qemu down
-      pgrep)      exit 1 ;;                           # qemu is gone after pkill
+      pgrep)      exit 1 ;;                           # qemu is gone; skip the 30s wait
       qemu-img)
         case "${2:-}" in
           # Last field is the overlay path in both create and commit.
@@ -76,7 +76,21 @@ case "${1:-}" in
         esac ;;
       python3)
         # Prove the host receives the QMP dump and only then reports success.
-        printf 'P6\n1 1\n255\n\xff\x00\x00' > "${*: -1}"
+        # A UI frame by default; SHANIOS_TEST_CONSOLE_FRAME writes the 5-colour,
+        # 99.5%-black shape of the real fbcon capture, which must be REFUSED.
+        /usr/bin/python3 - "${*: -1}" "${SHANIOS_TEST_CONSOLE_FRAME:-0}" <<'PY'
+import sys
+path, console = sys.argv[1], sys.argv[2] == "1"
+w, h = 64, 64
+px = bytearray((0, 0, 0) * (w * h))
+if console:
+    for i in range(0, 300, 3):
+        px[i * 3 : i * 3 + 3] = ((170, 170, 170) if i % 2 else (85, 85, 85))
+else:
+    for i in range(w * h):
+        px[i * 3 : i * 3 + 3] = (i % 48 + 16, (i // 64) % 48 + 16, (i // 8) % 48 + 16)
+open(path, "wb").write(b"P6\n64 64\n255\n" + bytes(px))
+PY
         exit 0 ;;
       mkdir) printf 'MKDIR %s\n' "${*: -1}" >> "$REC"; exit 0 ;;
       chown) shift; printf 'CHOWN %s\n' "$*" >> "$REC"; exit 0 ;;
@@ -277,6 +291,20 @@ check "the TPM setup check can fail (mutation)" "$(tpm_setup_ok "$TMP/rec")" "FA
 OUT="$(run_vmspawn --image="$IMG" --timeout=60 --tpm=no)"
 check "--tpm=no starts no external swtpm" "$(grep -c '^SWTPM ' "$TMP/rec" 2>/dev/null || true)" "0"
 check "--tpm=no adds no guest TPM device" "$(grep -c 'tpm-tis,tpmdev=tpm0' "$TMP/rec" 2>/dev/null || true)" "0"
+
+# --- 7. NEGATIVE CONTROL: a console frame is not a UI screenshot -------------
+# The real 54d2815 capture was 99.5% black with five glyph colours, yet rc=0
+# and a success line. That is an absence-shaped green: the file exists and
+# proves nothing about the greeter. Its replacement must go red and say why.
+OUT="$(SHANIOS_TEST_CONSOLE_FRAME=1 run_vmspawn --image="$IMG" --screenshot="$TMP/console.ppm" --screenshot-delay=0)"
+check "a VGA console frame fails screenshot mode" "$(grep -c '^RC=1$' <<<"$OUT")" "1"
+check "a console frame is named as a console" "$(grep -c 'VGA console, not a UI frame' <<<"$OUT")" "1"
+if grep -q 'vmspawn framebuffer:' <<<"$OUT"; then
+  no "a console frame must NOT report a captured framebuffer" "it reported success"
+else
+  ok "a console frame must NOT report a captured framebuffer"
+fi
+
 
 echo
 echo "${pass} passed, ${fail} failed"
