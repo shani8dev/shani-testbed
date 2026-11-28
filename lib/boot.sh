@@ -487,6 +487,90 @@ cmd_probe() {
 
 _desktop_login_reached() { grep -aq "Reached target Login Prompts" "$1" 2>/dev/null; }
 
+_desktop_niri() {
+  local slot="$1" exec_cmd="$2" out_file="$3" boot_timeout="$4" settle="$5"
+  local local_src="$6" display_mode="$7" size="$8" hold="$9"
+  [[ "$display_mode" == virtual && "$hold" == 0 ]] \
+    || die "desktop: Niri uses a private virtual display"
+  [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || die "desktop: --size must be WxH"
+
+  local logfile="${DATA_DIR}/desktop-${slot}-console.log"
+  local guest_dir="/data/.niri-desktop-$$" rc=0 f resize_pid
+  local -a DESKTOP_TOUR_STEPS=(launcher settings layout-switcher calculator files osk-emoji chronoa)
+  APP_OUT="${DATA_DIR}/desktop-${slot}-niri"
+  mkdir -p "$APP_OUT" "$(dirname "$out_file")"
+  _app_ensure_tools
+  trap '[[ -z "${APP_XVFB_PID:-}" ]] || kill "$APP_XVFB_PID" 2>/dev/null || true' EXIT
+  _app_start_display virtual "$size"
+  _prepare_boot "$slot" "$local_src"
+  _boot_bg_start "shanios-niri-${slot}" "$slot" "$logfile"
+  trap '_boot_bg_stop; [[ -z "${APP_XVFB_PID:-}" ]] || kill "$APP_XVFB_PID" 2>/dev/null || true' EXIT
+  _wait_for_leader "$logfile"
+  _wait_boot "$logfile" "$boot_timeout" "Login Prompts" _desktop_login_reached
+
+  mkdir -p "${MNT}/@data/${guest_dir#/data/}"
+  cp "${LIB_DIR}/../boot-probes/niri-desktop.sh" "${MNT}/@data/${guest_dir#/data/}/probe.sh"
+  (
+    for ((attempt=0; attempt<120; attempt++)); do
+      if DISPLAY="$APP_DISPLAY" xdotool search --onlyvisible --name '^niri$' windowsize "${size%x*}" "${size#*x}" >/dev/null 2>&1; then
+        exit 0
+      fi
+      sleep 1
+    done
+  ) 9>&- &
+  resize_pid=$!
+  nsenter --target "$LEADER_PID" --all -- bash -s -- "$APP_DISPLAY" "$guest_dir" "$settle" "$exec_cmd" "$size" \
+    >"${APP_OUT}/session.log" 2>&1 <<'NIRI_EOF' || rc=$?
+set -euo pipefail
+display="$1" shots="$2" settle="$3" extra="$4" size="$5"
+user="shani-niri-test-${BASHPID}"
+systemctl stop greetd.service
+useradd -m -s /bin/bash "$user"
+uid=$(id -u "$user")
+chown "$user:" "$shots"
+
+# Start the installed user units with a private X11 parent for Niri's nested
+# backend. --session clears DISPLAY to force the DRM backend. Keep the
+# shipped unit graph, changing only the compositor launch in this runtime.
+systemctl start "user@$uid.service"
+as_user=(runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$uid"
+  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus")
+dropin="/run/user/$uid/systemd/user/niri.service.d"
+mkdir -p "$dropin"
+cat >"$dropin/90-testbed-nested.conf" <<'UNIT'
+[Service]
+NotifyAccess=all
+ExecStart=
+ExecStart=/usr/bin/niri -- /usr/bin/bash -ec "systemctl --user import-environment WAYLAND_DISPLAY NIRI_SOCKET && systemd-notify --ready"
+UNIT
+chown -R "$user:" "$dropin"
+"${as_user[@]}" systemctl --user daemon-reload
+"${as_user[@]}" systemctl --user set-environment "DISPLAY=$display" LIBGL_ALWAYS_SOFTWARE=1 \
+  XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland XDG_CURRENT_DESKTOP=niri
+"${as_user[@]}" systemctl --user start --no-block niri.service
+result=0
+"${as_user[@]}" bash "$shots/probe.sh" "$shots" "$settle" "$extra" "$size" || result=$?
+if (( result )); then
+  "${as_user[@]}" systemctl --user status niri.service shani-shell.service shani-chronoa-bridge.service --no-pager || true
+  journalctl -b "_UID=$uid" -n 100 --no-pager || true
+fi
+exit "$result"
+NIRI_EOF
+  kill "$resize_pid" 2>/dev/null || true
+  wait "$resize_pid" 2>/dev/null || true
+  cat "${APP_OUT}/session.log"
+  local shots="${MNT}/@data/${guest_dir#/data/}"
+  [[ ! -s "$shots/desktop.png" ]] || cp "$shots/desktop.png" "$out_file"
+  for f in "$shots"/tour-*.png; do
+    [[ -s "$f" ]] || continue
+    cp "$f" "${out_file%.png}-${f##*/tour-}"
+  done
+  if (( rc == 0 )); then _desktop_tour_judge "$shots" "$shots/desktop.png" || rc=$?; fi
+  rm -rf "$shots"
+  (( rc == 0 )) || die "Niri desktop check failed (see ${APP_OUT}/session.log)"
+  log "Niri desktop screenshots saved alongside ${out_file}"
+}
+
 cmd_desktop() {
   local slot="${1:?Usage: $(basename "$0") desktop <blue|green> [--exec=\"cmd\"] [--out=<file.png>] [--timeout=N] [--settle=N]}"
   shift || true
@@ -513,7 +597,7 @@ cmd_desktop() {
       --size=*)    size="${arg#--size=}" ;;
       --hold=*)    hold="${arg#--hold=}" ;;
       *)
-        echo "Usage: $(basename "$0") desktop <blue|green> [--de=auto|gnome|plasma] [--display=virtual|host] [--size=WxH] [--hold=SECONDS] [--local-pkg=<name|file>] [--local-src-chronoa=<dir>] [--exec=\"cmd\"] [--out=<file.png>] [--timeout=N] [--settle=N] [--local-src=<dir>]" >&2
+        echo "Usage: $(basename "$0") desktop <blue|green> [--de=auto|gnome|plasma|niri] [--display=virtual|host] [--size=WxH] [--hold=SECONDS] [--local-pkg=<name|file>] [--local-src-chronoa=<dir>] [--exec=\"cmd\"] [--out=<file.png>] [--timeout=N] [--settle=N] [--local-src=<dir>]" >&2
         exit 1
         ;;
     esac
@@ -528,8 +612,7 @@ cmd_desktop() {
     _mount_root
     de=$(tr -d '[:space:]' < "${MNT}/@${slot}/etc/shani-profile" 2>/dev/null || true)
     case "$de" in
-      plasma) ;;
-      gnome) ;;
+      plasma|gnome|niri) ;;
       *)
         log "desktop: @${slot} is a '${de}' slot — no desktop probe implemented for this profile yet; skipping (PASS)"
         return 0
@@ -539,6 +622,10 @@ cmd_desktop() {
   fi
   if [[ "$de" == plasma ]]; then
     _desktop_plasma "$slot" "$exec_cmd" "$out_file" "$boot_timeout" "$settle" "$local_src" "$display_mode" "$size" "$hold" "$tour"
+    return
+  fi
+  if [[ "$de" == niri ]]; then
+    _desktop_niri "$slot" "$exec_cmd" "$out_file" "$boot_timeout" "$settle" "$local_src" "$display_mode" "$size" "$hold"
     return
   fi
   [[ "$display_mode" == virtual && "$hold" == 0 ]] \

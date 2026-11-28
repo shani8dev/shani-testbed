@@ -63,7 +63,7 @@ Commands:
   verify-boot [blue|green] [seconds]   Headless boot smoke test: full systemd
               --boot, console captured to disk/boot-<slot>-console.log, then
               reports reached target / failed units. No display or TTY needed.
-  desktop     <blue|green> [--de=auto|gnome|plasma] [--display=virtual|host]
+  desktop     <blue|green> [--de=auto|gnome|plasma|niri] [--display=virtual|host]
               [--size=WxH] [--hold=SECONDS] [--local-pkg=<name|file>]
               [--exec="cmd"] [--out=<file.png>] [--timeout=N] [--settle=N]
               [--local-src=<dir>]   Real desktop verification via nspawn -- no
@@ -72,6 +72,8 @@ Commands:
               slot's /etc/shani-profile.
               GNOME: a controlled `gnome-shell --headless` session,
               screenshotted over its own D-Bus Screenshot API.
+              Niri: a fresh user's nested Wayland session, with Shani Shell
+              tasks and screenshots at the requested virtual display size.
               Plasma: a FRESH user from /etc/skel (what a new install's first
               login gets) with its global theme applied as startplasma would;
               kwin_wayland runs nested on an X11 display with plasmashell, and
@@ -177,6 +179,8 @@ slot-test   <blue|green> <name...|all> [--local-src=<dir>] [--local-src-chronoa=
                                        usb/uas on xHCI, ehci = USB 2 (an external SSD)
               [--boot-disk-bus=BUS]    boot the installed disk on another bus (OVMF
                                        cannot boot uas: use usb)
+              [--boot-gpu=std|virtio|virgl] use VirGL for a 3D DRM device
+                                       rendered on a private Xvfb by the builder
               [--expect-slot=blue|green] fail unless firmware booted that slot
               [--expect-tpm-unlock]    fail if the passphrase is asked (TPM2 unlock)
               [--console-exec=CMD]     run CMD as root on the booted system, in

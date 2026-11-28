@@ -589,6 +589,21 @@ render node is bound in when the host has one.
 
 ### `desktop --tour`: every shell surface, not one screenshot
 
+On Niri, `desktop` runs the session from the installed image with a fresh
+account and a private nested display. It checks the requested output size,
+opens Launcher, Settings and Layout Switcher, evaluates a calculation,
+creates a folder in Files, opens the keyboard's emoji picker, and opens
+Chronoa with its bridge connected.
+Each surface must produce a Wayland screenshot that differs from the
+desktop. Use `--size=390x844` for a phone-sized output and
+`--size=820x1180` for a tablet-sized output.
+
+The Niri ISO gate also runs through greetd in the firmware-booted guest.
+It uses a VirGL display backed by a private Xvfb and captures the setup,
+first desktop and returning login screen from their own Wayland outputs.
+The setup probe submits a disposable account through the same setup
+validation, account creation and PAM session launch used by the UI.
+
 `desktop <slot> --tour` opens each real surface of the image's desktop in
 turn and requires it to *change the screen* - more than 0.5 % of its pixels
 against the desktop shot - because a screenshot that merely exists proves
@@ -1429,7 +1444,7 @@ between the markers; edit the source and rerun the generator.
 | `serve` | `[port] [docroot] [cert-host]` | Serve a docroot as an HTTPS stand-in for cert-host (default: cache/output as downloads.shani.dev) | container (lib/pki.sh) | `harness_start` |
 | `enter` |  | Enter a slot via systemd-nspawn (requires <blue\|green> [--boot] [--local-src=<dir>] [--local-pkg=<name\|file>] [--repo-pkg=<name,...>] [cmd...]) | container (lib/boot.sh) | `harness_run` |
 | `verify-boot` |  | **no line in lib/usage.sh** - `testbed --help` does not list it | container (lib/boot.sh) | `harness_run` |
-| `desktop` | `<blue\|green> [--de=auto\|gnome\|plasma] [--display=virtual\|host] [--size=WxH] [--hold=SECONDS] [--local-pkg=<name\|file>] [--exec="cmd"] [--out=<file.png>] [--timeout=N] [--settle=N] [--local-src=<dir>]` | Real desktop verification via nspawn -- no VM | container (lib/boot.sh) | `harness_run` |
+| `desktop` | `<blue\|green> [--de=auto\|gnome\|plasma\|niri] [--display=virtual\|host] [--size=WxH] [--hold=SECONDS] [--local-pkg=<name\|file>] [--exec="cmd"] [--out=<file.png>] [--timeout=N] [--settle=N] [--local-src=<dir>]` | Real desktop verification via nspawn -- no VM | container (lib/boot.sh) | `harness_run` |
 | `probe` | `<blue\|green> --exec="cmd" [--timeout=N] [--settle=N] [--local-src=<dir>] [--local-src-chronoa=<dir>] [--timeout=N] [--settle=N] [--local-pkg=<name\|file>]` | Generic live-boot diagnostic: boots the slot for real (--boot), nsenter's in once a Multi-User/Graphical target is reached, runs any command (e.g. `systemctl status <unit> --no-pager -l`), prints its output | container (lib/boot.sh) | `harness_run` |
 | `slot-test` |  | **no line in lib/usage.sh** - `testbed --help` does not list it | container (lib/boot.sh) | `harness_run` |
 | `app` | `<blue\|green> --run="cmd" [--local-src=<dir>] [--local-pkg=<name\|file>] [--display=virtual\|host] [--size=WxH] [ACTIONS...\|--script=F\|--interactive\|--control=DIR]` | Run a GUI app inside the slot on a private virtual display and drive it: wait-window, windows, click/doubleclick/rightclick/ move (X,Y or @WINDOW-REGEX:X,Y), drag, scroll, type, key, focus, screenshot, tree / find / click-element (accessibility tree | container (lib/app.sh) | `app_*` tools |

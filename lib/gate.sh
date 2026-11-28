@@ -188,9 +188,15 @@ cmd_gate() {
     _gate_step "${ph}:verify-boot" cmd_verifyboot "$GATE_SLOT" 120 || return 1
     _gate_step "${ph}:slot-tests" cmd_slot_test "$GATE_SLOT" "$@" || return 1
     if (( want_desktop )); then
+      local -a desktop_opts=()
+      [[ "$profile" != niri ]] || desktop_opts+=(--settle=3)
       mkdir -p "${SCRIPT_DIR}/shots"
       _gate_step "${ph}:desktop" cmd_desktop "$GATE_SLOT" \
-        "--out=${SCRIPT_DIR}/shots/gate-${profile}-${cand_date}-${ph//:/-}.png" || return 1
+        "--out=${SCRIPT_DIR}/shots/gate-${profile}-${cand_date}-${ph//:/-}.png" "${desktop_opts[@]}" || return 1
+      if [[ "$profile" == niri && "$ph" == fresh ]]; then
+        _gate_step fresh:desktop-phone cmd_desktop "$GATE_SLOT" --de=niri --size=390x844 --settle=3 \
+          "--out=${SCRIPT_DIR}/shots/gate-${profile}-${cand_date}-phone.png" || return 1
+      fi
     fi
   }
 
@@ -213,23 +219,31 @@ cmd_gate() {
     warn "gate: --reuse-install - reusing the ISO ${iso_date} install (booted via firmware, NOT reinstalled)"
     iso_install+=(--boot-only)
   fi
-  # What a new user sees on the first switch-on, through firmware, before any
-  # check adds an account: that desktop's first setup running (the process
-  # proves it - a boot splash left on screen still "draws something") and a
-  # settled, non-blank screen kept as evidence. 2026-11-15: greetd failed on
-  # every fresh niri install and only this kind of boot showed it.
+  # Test the first screen before a slot test adds an account. Niri has its
+  # own Wayland probe: a serial login, VGA console or boot splash cannot pass.
   _gate_first_screen() {
     local want=""
+    local shots="${SCRIPT_DIR}/shots/gate-${profile}-${cand_date}"
+    mkdir -p "${SCRIPT_DIR}/shots"
     case "$profile" in
-      niri) want='qs -c shani-setup' ;;
+      niri)
+        _gate_step iso:first-login cmd_iso_install -p "$profile" --iso=installed --boot-only \
+          --boot-gpu=virgl --console-timeout=1800 \
+          "--console-put=${LIB_DIR}/../boot-probes/niri-first-login.sh:/tmp/niri-first-login.sh" \
+          "--console-put=${LIB_DIR}/../boot-probes/niri-desktop.sh:/tmp/niri-desktop.sh" \
+          "--console-exec=bash /tmp/niri-first-login.sh /tmp/niri-setup.png /tmp/niri-desktop.sh /tmp/niri-desktop /tmp/niri-greeter.png" \
+          "--console-get=/tmp/niri-setup.png:${shots}-first-setup.png" \
+          "--console-get=/tmp/niri-desktop/desktop.png:${shots}-first-desktop.png" \
+          "--console-get=/tmp/niri-greeter.png:${shots}-returning-greeter.png"
+        return
+        ;;
       gnome) want='gnome-initial-setup' ;;
       plasma) want='plasma-setup' ;;
       *) log "gate: no first-setup check for ${profile}"; return 0 ;;
     esac
-    mkdir -p "${SCRIPT_DIR}/shots"
     _gate_step iso:first-screen cmd_iso_install -p "$profile" --iso=installed --boot-only --console-timeout=1500 \
       "--console-exec=for i in \$(seq 240); do pgrep -af '${want}' && exit 0; sleep 5; done; systemctl --failed --no-pager; exit 1" \
-      "--first-screen=${SCRIPT_DIR}/shots/gate-${profile}-${cand_date}-first-screen.ppm:1500"
+      "--first-screen=${shots}-first-screen.ppm:1500"
   }
   # each phase starts from failed=0 and reports its own result
   _gate_phase_ok() { (( failed == 0 )); }
@@ -302,7 +316,9 @@ cmd_gate() {
           && _gate_step fresh:verify-boot-rolledback cmd_verifyboot "$GATE_SLOT" 120 \
           && _gate_step fresh:firmware-boot-rolledback _gate_fw_boot "$GATE_SLOT" || true
       else
-        log "gate: this install already runs ${before} (not older than ${cand_date}): the new-user path is the install itself"
+        log "gate: this install already runs ${before}; checking the installed candidate"
+        _gate_identity_step fresh:identity "$cand_date" \
+          && _gate_checks fresh boot-health fresh-user launchers disk-layout apparmor deploy-status pam-wiring || true
       fi
     fi
     _gate_phase_ok && fresh_ok=1

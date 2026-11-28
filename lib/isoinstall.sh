@@ -5,7 +5,7 @@
 #               [--encrypted] [--live-timeout=S] [--install-timeout=S]
 #               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES]
 #               [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS]
-#               [--boot-gpu=std|virtio]
+#               [--boot-gpu=std|virtio|virgl]
 #
 # --boot-only: skip 1-2 and boot the disk the last iso-install installed,
 # with its NVRAM and TPM state (debugging the firmware boot without a
@@ -127,7 +127,13 @@ _isovm_start() {
   local i; for (( i=0; i<50; i++ )); do [[ -S "${ISOVM}/swtpm.sock" ]] && break; sleep 0.2; done
   [[ -S "${ISOVM}/swtpm.sock" ]] \
     || die "iso-install: swtpm did not start: $(tail -3 "${ISOVM}/swtpm.log" 2>/dev/null | tr '\n' ' ')"
-  local -a accel=(-accel tcg) media=() dbg=()
+  local -a accel=(-accel tcg) media=() dbg=() display=(-display none) qemu_env=()
+  if [[ "${ISOVM_GPU_ARGS[*]}" == *virtio-vga-gl* ]]; then
+    APP_OUT="$ISOVM"
+    _app_start_display virtual 1280x800
+    display=(-display sdl,gl=on)
+    qemu_env=("DISPLAY=$APP_DISPLAY" "LIBGL_ALWAYS_SOFTWARE=1")
+  fi
   if [[ "$from" == iso ]]; then _isovm_disk_args "${ISOVM_DISK_BUS:-virtio}"
   else _isovm_disk_args "${ISOVM_BOOT_DISK_BUS:-${ISOVM_DISK_BUS:-virtio}}"; fi
   [[ -w /dev/kvm ]] && accel=(-accel kvm -cpu host)
@@ -158,7 +164,7 @@ _isovm_start() {
   fi
   : > "$console"
   log "iso-install: ${label} ($([[ ${accel[1]} == kvm ]] && echo KVM || echo 'TCG, slow'); console ${console})"
-  qemu-system-x86_64 -name "shanios-${label}" -machine q35 -smp 4 -m "${QEMU_MEM:-4096}" "${accel[@]}" \
+  env "${qemu_env[@]}" qemu-system-x86_64 -name "shanios-${label}" -machine q35 -smp 4 -m "${QEMU_MEM:-4096}" "${accel[@]}" \
     -drive "if=pflash,format=raw,readonly=on,file=${ISOVM_CODE}" \
     -drive "if=pflash,format=raw,file=${ISOVM}/OVMF_VARS.fd" \
     -chardev "socket,id=chrtpm,path=${ISOVM}/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0 \
@@ -170,7 +176,7 @@ _isovm_start() {
     -qmp "unix:${ISOVM}/qmp.sock,server=on,wait=off" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -chardev "socket,id=ser0,path=${ISOVM}/serial.sock,server=on,wait=off,logfile=${console}" -serial chardev:ser0 \
-    "${ISOVM_GPU_ARGS[@]}" -display none -monitor none \
+    "${ISOVM_GPU_ARGS[@]}" "${display[@]}" -monitor none \
     >"${ISOVM}/qemu-${label}.log" 2>&1 9>&- &
   ISOVM_PID=$!
 }
@@ -188,6 +194,11 @@ _isovm_stop() {
   fi
   wait "$ISOVM_PID" 2>/dev/null || true
   kill "$ISOVM_TPM_PID" 2>/dev/null || true; wait "$ISOVM_TPM_PID" 2>/dev/null || true
+  if [[ -n "${APP_XVFB_PID:-}" ]]; then
+    kill "$APP_XVFB_PID" 2>/dev/null || true
+    wait "$APP_XVFB_PID" 2>/dev/null || true
+    unset APP_XVFB_PID
+  fi
 }
 
 # The script run inside the live session: os-installer's invocation of
@@ -467,7 +478,7 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
   local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std
   while (( $# )); do
     case "$1" in
@@ -503,7 +514,14 @@ cmd_iso_install() {
             # persists), exactly as vmspawn's screenshot mode does.
             pacman -S --needed --noconfirm qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga >/dev/null \
               || die "iso-install: could not install the virtio display packages" ;;
-    *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio)" ;;
+    virgl)  # Mesa renders on the host via Xvfb; the guest gets a 3D DRM device.
+            ISOVM_GPU_ARGS=(-vga none -device virtio-vga-gl)
+            pacman -S --needed --noconfirm \
+              qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga \
+              qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-vga-gl \
+              qemu-ui-sdl qemu-ui-opengl xorg-server-xvfb mesa >/dev/null \
+              || die "iso-install: could not install the VirGL display packages" ;;
+    *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio|virgl)" ;;
   esac
 
   _isovm_tools

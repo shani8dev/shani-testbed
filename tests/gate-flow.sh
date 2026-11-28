@@ -26,13 +26,15 @@ run() {
       # defined before it was silently replaced - the test then read the
       # LIVE latest.txt from R2 and passed only while it said 20260922
       source "'"$here"'/lib/gate.sh"
+      LIB_DIR="'"$here"'/lib"
       _gate_pointer() { case $2 in latest) echo shanios-20260922-gnome.zst ;; stable) echo shanios-20260807-gnome.zst ;;
                                    iso-latest) echo 20260921 ;; iso-stable) echo 20260518 ;; esac; }
       _gate_wait_net() { :; }
       _current_slot() { cat "$MNT/@data/current-slot"; }
       ver() { cat "$MNT/@$1/etc/shani-version" 2>/dev/null || echo 0; }
       other() { [[ $1 == blue ]] && echo green || echo blue; }
-      for s in ca clean verifyboot desktop; do eval "cmd_$s() { echo CALL $s \"\$*\"; }"; done
+      for s in ca clean verifyboot; do eval "cmd_$s() { echo CALL $s \"\$*\"; }"; done
+      cmd_desktop() { echo CALL desktop "$*"; [[ "${FAIL_STEP:-}" != desktop ]]; }
       cmd_slot_test() { echo CALL slot_test "$*"; [[ "${FAIL_STEP:-}" != slot_test ]] || return 3; }
       install_as() { echo blue > "$MNT/@data/current-slot"; echo "$1" > "$MNT/@blue/etc/shani-version"; rm -f "$MNT/@green/etc/shani-version"; }
       # The ISO folder date and the base image it carries are different dates
@@ -44,6 +46,7 @@ run() {
       cmd_iso_install() { echo CALL iso_install "$*"
         if [[ "$*" == *--boot-only* ]]; then   # firmware boot: boots what current-slot names
           if [[ "$*" == *--first-screen=* ]]; then [[ -z "${FAIL_FIRST_SCREEN:-}" ]] || return 7; return 0; fi
+          if [[ "$*" == *niri-first-login.sh* ]]; then [[ -z "${FAIL_FIRST_SCREEN:-}" ]] || return 7; return 0; fi
           local want; want=$(grep -oP "(?<=--expect-slot=)[a-z]+" <<<"$*"); [[ "$(cat "$MNT/@data/current-slot")" == "$want" ]] || return 6; return 0; fi
         local sel carries; sel=$(grep -oP "(?<=--iso=)[0-9]{8}" <<<"$*")
         [[ -n "${FAIL_ISO:-}" && "$sel" == 20260921 ]] && return 4
@@ -61,10 +64,10 @@ run() {
         local o; o=$(other "$cur"); echo "$remote" > "$MNT/@$o/etc/shani-version"; echo "$o" > "$MNT/@data/current-slot"
       }
       cmd_rollback() { echo CALL rollback; other "$(_current_slot)" > "$MNT/@data/current-slot"; }
-      cmd_gate -p gnome '"$*"'
+      cmd_gate -p "${PROFILE:-gnome}" '"$*"'
     ' 2>&1)" && RC=0 || RC=$?
-  IMG="$(cat "$tmp/gate-gnome.image.passed" 2>/dev/null || true)"
-  ISO="$(cat "$tmp/gate-gnome.iso.passed" 2>/dev/null || true)"
+  IMG="$(cat "$tmp"/gate-*.image.passed 2>/dev/null || true)"
+  ISO="$(cat "$tmp"/gate-*.iso.passed 2>/dev/null || true)"
   echo "--- $name (rc=$RC, image=${IMG:-none}, iso=${ISO:-none})"
   rm -rf "$tmp"
 }
@@ -121,6 +124,16 @@ run first-screen-fails "FAIL_FIRST_SCREEN=1"
 check "first screen fails: not ISO-promotable"  "[[ -z \$ISO ]]"
 check "first screen fails: no checks on that disk" "! grep -q 'CALL slot_test blue first-boot' <<<\"\$OUT\""
 check "first screen fails: image still gated"   "[[ \$IMG == shanios-20260922-gnome.zst ]]"
+
+run niri-firmware "PROFILE=niri"
+check "Niri ISO boots the user flow on VirGL" "has 'iso:first-login' && has '--boot-gpu=virgl' && has '/tmp/niri-first-login.sh'"
+check "Niri candidate runs the desktop probe" "has 'CALL desktop green --out='"
+
+run niri-first-login-fails "PROFILE=niri FAIL_FIRST_SCREEN=1" --for=iso
+check "Niri login failure prevents ISO promotion" "[[ -z \$ISO && \$RC -ne 0 ]]"
+
+run niri-desktop-fails "PROFILE=niri FAIL_STEP=desktop" --for=image
+check "Niri desktop failure prevents image promotion" "[[ -z \$IMG && \$RC -ne 0 ]]"
 
 run upgrade-broken "FAIL_UPGRADE=1"
 check "upgrade-broken: no image marker"          "[[ -z \$IMG ]]"
