@@ -1262,6 +1262,45 @@ Three traps, each cost a boot:
   timeout. To recover a disk stuck like that, stop the unit for one boot first:
   `--console-exec="systemctl mask --runtime --now <unit>; bash /tmp/bc.sh setup …"`.
 
+### `arpwatch@eth0.service`: a real product failure, not an nspawn artifact (2026-11-28)
+
+Gate run 45031981783 (niri image, candidate 20261121 over stable 20261031)
+failed `upgrade:slot-tests`. The pre-fix `shani-tools-network` package enabled
+`arpwatch@eth0.service`; Arch ships only the `arpwatch@.service` template, so
+`eth0` is the instance name. The gate's journal tail showed only
+`status=1/FAILURE`. Reproduced by enabling that instance in the blue overlay
+and probing a real nspawn boot:
+
+    arpwatch: warning: SIOCGIFADDR: eth0: No such device
+    pcap open eth0: eth0: No such device exists (No such device exists)
+    arpwatch@eth0.service: Main process exited, code=exited, status=1/FAILURE
+
+State and privileges were not the cause: `/var/lib/arpwatch` is writable, the
+unit sets `WorkingDirectory=/var/lib/arpwatch`, the image's fstab binds
+`/data/varlib/arpwatch` over it, and nspawn runs with `--capability=all`
+(`cap_net_raw` in the bounding set). The daemon fails because `eth0` is not an
+interface in either environment.
+
+**A real firmware boot fails too.** `iso-install -p niri --iso=installed
+--boot-only --console-exec=...` on the installed disk showed `enp0s4` and no
+`eth0`; starting the instance gave `ActiveState=failed`, `Result=exit-code`,
+`ExecMainStatus=1` and the same `pcap open eth0` journal. The CI firmware
+console line `[ OK ] Started Watch ARP on interface eth0.` is the fork of a
+`Type=forking` service, not proof the daemon stayed up.
+
+So **do not** add `arpwatch@eth0` to `EXPECTED` in
+`slot-tests/boot-health.sh`, and do not glob `arpwatch@*`: the allowlist would
+hide a failure real machines see. Fresh install passed in the same gate because
+the stale enable came from the old stable image; `/etc` is an overlay in
+`/data/overlay/etc/upper`, so it survives an A/B `shani-deploy` upgrade even
+though the candidate's package scriptlet never runs there.
+
+Product fix: `shani-pkgbuilds` `ace996b` (shani-tools-network 1.2-24) stopped
+enabling the instance and drops the old wants symlink when no `eth0` exists.
+Residual gap: cleanup runs only in the pacman scriptlet, so a machine that A/B
+deploys straight from an older image keeps the symlink until it gets a package
+upgrade. That is a product change, not a harness one.
+
 ## Shared architecture (all repos)
 
 One implementation per capability, logic out of UI code, every UI and the
