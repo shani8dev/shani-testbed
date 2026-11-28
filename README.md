@@ -604,6 +604,17 @@ first desktop and returning login screen from their own Wayland outputs.
 The setup probe submits a disposable account through the same setup
 validation, account creation and PAM session launch used by the UI.
 
+`boot-probes/niri-first-login.sh` tells two no-screenshot cases apart. A
+broken first boot (missing greetd, niri or `qs`, no login target, a failed
+login unit, or setup stuck on a live output) prints `RESULT ... FAIL` and
+fails the gate. A guest that exposes no Wayland output (`niri msg -j outputs`
+is `{}` and `grim` says `no wl_output`, even with a connected DRM connector)
+prints `RESULT niri-first-login SKIP (...)` with the observed reason and exits
+77. The gate marks that step `SKIP(blocked)` and writes no `.passed` marker,
+so promotion stays blocked instead of a SKIP quietly counting as a pass. A
+console-text file, an empty file or a truncated PNG is never a UI frame.
+`tests/niri-first-login-results.sh` covers both outcomes on the host.
+
 `desktop <slot> --tour` opens each real surface of the image's desktop in
 turn and requires it to *change the screen* - more than 0.5 % of its pixels
 against the desktop shot - because a screenshot that merely exists proves

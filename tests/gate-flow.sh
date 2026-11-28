@@ -46,7 +46,11 @@ run() {
       cmd_iso_install() { echo CALL iso_install "$*"
         if [[ "$*" == *--boot-only* ]]; then   # firmware boot: boots what current-slot names
           if [[ "$*" == *--first-screen=* ]]; then [[ -z "${FAIL_FIRST_SCREEN:-}" ]] || return 7; return 0; fi
-          if [[ "$*" == *niri-first-login.sh* ]]; then [[ -z "${FAIL_FIRST_SCREEN:-}" ]] || return 7; return 0; fi
+          if [[ "$*" == *niri-first-login.sh* ]]; then
+            [[ -z "${FAIL_FIRST_SCREEN:-}" ]] || return 7
+            [[ -z "${SKIP_FIRST_SCREEN:-}" ]] || return 77  # rc for an unmeasurable environment
+            return 0
+          fi
           local want; want=$(grep -oP "(?<=--expect-slot=)[a-z]+" <<<"$*"); [[ "$(cat "$MNT/@data/current-slot")" == "$want" ]] || return 6; return 0; fi
         local sel carries; sel=$(grep -oP "(?<=--iso=)[0-9]{8}" <<<"$*")
         [[ -n "${FAIL_ISO:-}" && "$sel" == 20260921 ]] && return 4
@@ -131,6 +135,11 @@ check "Niri candidate runs the desktop probe" "has 'CALL desktop green --out='"
 
 run niri-first-login-fails "PROFILE=niri FAIL_FIRST_SCREEN=1" --for=iso
 check "Niri login failure prevents ISO promotion" "[[ -z \$ISO && \$RC -ne 0 ]]"
+
+run niri-first-login-skip "PROFILE=niri SKIP_FIRST_SCREEN=1" --for=iso
+check "Niri no-output SKIP prevents ISO promotion" "[[ -z \$ISO && \$RC -ne 0 ]]"
+check "Niri SKIP is named as unmeasurable, not PASS" "has 'iso:first-login SKIP (unmeasurable)'"
+check "Niri SKIP is not written as a clean step" "grep -qE 'iso:first-login +SKIP\\(blocked\\)' <<<\"\$OUT\""
 
 run niri-desktop-fails "PROFILE=niri FAIL_STEP=desktop" --for=image
 check "Niri desktop failure prevents image promotion" "[[ -z \$IMG && \$RC -ne 0 ]]"

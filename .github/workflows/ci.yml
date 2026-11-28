@@ -45,6 +45,7 @@ jobs:
       - run: tests/suite-summary.sh
       - run: tests/gate-flow.sh
       - run: tests/niri-desktop-results.sh
+      - run: tests/niri-first-login-results.sh
       # serve must refuse a port a previous serve still holds: a stale server
       # keeps answering with ITS docroot, which is indistinguishable from an
       # unreachable feed (found live, cost a long debugging session)

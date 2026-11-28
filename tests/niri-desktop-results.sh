@@ -34,7 +34,11 @@ SH
 cat >"$temp/bin/grim" <<'SH'
 #!/usr/bin/env bash
 [[ "$WAYLAND_DISPLAY" == wayland-1 ]] || exit 4
-[[ "${FRAME:-}" == yes ]] && echo frame > "$1"
+case "${FRAME:-}" in
+  yes|png) { printf '\x89PNG\r\n\x1a\n'; head -c 9000 /dev/zero; } > "$1" ;;
+  text)    printf 'no wl_output\n' > "$1" ;;
+  tiny)    printf '\x89PNG\r\n\x1a\n' > "$1" ;;
+esac
 SH
 chmod +x "$temp/bin/"*
 
@@ -49,5 +53,7 @@ reject() {
 reject 'niri-output FAIL' '{}' no
 reject 'niri-output FAIL' '{"winit":{"logical":{"width":1280,"height":800}}}' no
 reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' no
+reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' text
+reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' tiny
 reject 'niri-launcher FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' yes
-echo 'PASS: missing, mis-sized and unresponsive desktop sessions fail'
+echo 'PASS: missing, mis-sized, text-only and unresponsive desktop sessions fail'

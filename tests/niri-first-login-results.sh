@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# Host self-test of boot-probes/niri-first-login.sh: no boot, no root, no disk.
+#
+# The probe is run unmodified with stubbed guest tools. It must say FAIL for a
+# broken first boot, SKIP (rc 77) when the guest exposes no Wayland output, and
+# never count a console-text file or a truncated PNG as a compositor frame.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+probe="$root/boot-probes/niri-first-login.sh"
+[[ -f "$probe" ]] || { echo "FAIL: no $probe" >&2; exit 1; }
+
+pass=0 fail=0
+ok() { printf 'ok   %s\n' "$1"; pass=$((pass + 1)); }
+no() { printf 'FAIL %s -- %s\n' "$1" "$2"; fail=$((fail + 1)); }
+rc_is() { [[ "$1" == "$2" ]] && ok "$3" || no "$3" "expected rc $2, got $1"; }
+has() { grep -qF -- "$1" <<<"$OUT"; }
+
+T=$(mktemp -d /tmp/niri-first-login-selftest.XXXXXX)
+trap 'kill "${server:-}" "${user_server:-}" 2>/dev/null || true; rm -rf "$T"' EXIT
+mkdir -p "$T/stubs" "$T/runtime" "$T/user/1000" "$T/home"
+sock="$T/runtime/niri.wayland-1.1000.sock"
+python3 - "$sock" <<'PY' &
+import signal, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.bind(sys.argv[1])
+    signal.pause()
+PY
+server=$!
+python3 - "$T/user/1000/bus" "$T/user/1000/niri.wayland-1.1000.sock" <<'PY' &
+import signal, socket, sys
+socks = [socket.socket(socket.AF_UNIX) for _ in sys.argv[1:]]
+for s, path in zip(socks, sys.argv[1:]):
+    s.bind(path)
+signal.pause()
+PY
+user_server=$!
+for ((i=0; i<50; i++)); do
+  [[ -S "$sock" && -S "$T/user/1000/bus" && -S "$T/user/1000/niri.wayland-1.1000.sock" ]] && break
+  sleep .1
+done
+[[ -S "$sock" && -S "$T/user/1000/bus" && -S "$T/user/1000/niri.wayland-1.1000.sock" ]] \
+  || { echo "FAIL: stub sockets never appeared"; exit 1; }
+
+VALID='{"winit":{"logical":{"width":1280,"height":800}}}'
+
+cat >"$T/stubs/id" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == "-u greeter" ]]; then echo 1000; exit 0; fi
+if [[ "$1" == greeter && $# -eq 1 ]]; then echo 'uid=1000(greeter)'; exit 0; fi
+if [[ "$1" == "-u" && "$2" == nirigatetest ]]; then
+  [[ "${STUB_USER_EXISTS:-0}" == 1 ]] && echo 1000 || exit 1
+fi
+if [[ "$1" == nirigatetest ]]; then
+  [[ "${STUB_USER_EXISTS:-0}" == 1 ]] && echo 'uid=1000(nirigatetest)' || exit 1
+fi
+exec /usr/bin/id "$@"
+STUB
+cat >"$T/stubs/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *'is-active --quiet greetd.service'*)  [[ "${STUB_GREETD_INACTIVE:-0}" != 1 ]] ;;
+  *'is-active --quiet graphical.target'*) [[ "${STUB_NO_LOGIN_TARGET:-0}" != 1 ]] ;;
+  *'--failed'*)
+    [[ -z "${STUB_FAILED_UNITS:-}" ]] || printf '%s\n' "$STUB_FAILED_UNITS"
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+STUB
+cat >"$T/stubs/loginctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  seat-status) exit 0 ;;
+  show-user)   echo "${STUB_USER_STATE:-active}" ;;
+  *) exit 0 ;;
+esac
+STUB
+cat >"$T/stubs/journalctl" <<'STUB'
+#!/usr/bin/env bash
+echo 'stub journal: greetd started'
+STUB
+cat >"$T/stubs/pgrep" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *'-u greeter'*)          [[ "${STUB_NO_GREETER:-0}" != 1 ]] ;;
+  *'-x niri'*)             [[ "${STUB_NO_NIRI:-0}" != 1 ]] ;;
+  *'qs -c shani-setup'*)   [[ "${STUB_NO_SETUP:-0}" != 1 ]] ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"$T/stubs/greetd" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+cat >"$T/stubs/niri" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${STUB_OUTPUTS:?STUB_OUTPUTS not set}"
+STUB
+cat >"$T/stubs/qs" <<'STUB'
+#!/usr/bin/env bash
+# Only the setup IPC the probe uses: state / next / set. The state file makes
+# the page sequence observable, so a probe that stops early cannot look green.
+cmd="${6:-}"   # qs -c shani-setup ipc call setup <cmd> [values...]
+state="${STUB_QS_STATE:?}"
+case "$cmd" in
+  state)
+    if [[ -r "$state" ]]; then cat "$state"; else printf '%s' '{"page":"welcome","problem":""}'; fi ;;
+  next)
+    page=$(jq -r '.page // "welcome"' "$state" 2>/dev/null || echo welcome)
+    case "$page" in
+      welcome)  next=keyboard ;;
+      keyboard) next=network ;;
+      network)  next=time ;;
+      time)     next=account ;;
+      account)  next=chronoa ;;
+      *)        next=chronoa ;;
+    esac
+    printf '{"page":"%s","problem":""}' "$next" > "$state" ;;
+  set) ;;  # validation is not stubbed; state always reports problem=""
+  *) echo "stub qs: unknown command $cmd" >&2; exit 2 ;;
+esac
+STUB
+cat >"$T/stubs/runuser" <<'STUB'
+#!/usr/bin/env bash
+while [[ "$1" != "--" ]]; do shift; done
+shift
+exec "$@"
+STUB
+cat >"$T/stubs/grim" <<'STUB'
+#!/usr/bin/env bash
+file="$1"
+case "${STUB_GRIM_MODE:-png}" in
+  png)    { printf '\x89PNG\r\n\x1a\n'; head -c 9000 /dev/zero; } > "$file" ;;
+  refuse) echo 'no wl_output' >&2; exit 4 ;;
+  text)   printf 'no wl_output\n' > "$file" ;;                 # console text, not a UI
+  tiny)   printf '\x89PNG\r\n\x1a\n' > "$file" ;;             # magic but no frame
+  empty)  : > "$file" ;;
+esac
+STUB
+cat >"$T/stubs/install" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == "-d" ]]; then mkdir -p "${@: -1}"; exit 0; fi
+exec /usr/bin/install "$@"
+STUB
+cat >"$T/stubs/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod 755 "$T/stubs/"*
+
+cat >"$T/desktop-probe" <<'STUB'
+#!/usr/bin/env bash
+set -e
+dir="$1"
+{ printf '\x89PNG\r\n\x1a\n'; head -c 9000 /dev/zero; } > "$dir/desktop.png"
+echo 'RESULT stub-desktop PASS (desktop frame)'
+STUB
+chmod 755 "$T/desktop-probe"
+
+bin_for() { # <name> [stub to omit ...]
+  local d="$T/bin-$1" f; shift
+  mkdir -p "$d"
+  cp "$T/stubs/"* "$d/"
+  for f in "$@"; do rm -f "$d/$f"; done
+  printf '%s' "$d"
+}
+GOOD="$(bin_for good)"
+
+run_probe() { # <label> <bin> [VAR=value ...]
+  local label="$1" bin="$2" state="$T/qs-state-$1" a initial=""; shift 2
+  for a in "$@"; do
+    [[ "$a" == QS_INITIAL=* ]] && initial="${a#QS_INITIAL=}"
+  done
+  rm -f "$state" "$T/setup.png" "$T/greeter.png"
+  rm -rf "$T/shots"; mkdir -p "$T/shots"
+  [[ -z "$initial" ]] || printf '%s' "$initial" > "$state"
+  OUT="$(env PATH="$bin:/usr/bin:/bin" STUB_QS_STATE="$state" \
+    NIRI_GREETER_RUNTIME_ROOT="$T/runtime" NIRI_USER_RUNTIME_ROOT="$T/user" "$@" \
+    bash "$probe" "$T/setup.png" "$T/desktop-probe" "$T/shots" "$T/greeter.png" 2>&1)"
+  RC=$?
+  echo "--- $label (rc=$RC)"
+}
+
+# 1. Positive: live output, setup -> user -> greeter, all frames are real PNGs.
+run_probe live-output "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 0 'a live Niri output completes setup, login and greeter return'
+has 'RESULT niri-first-setup PASS (Wayland PNG' && ok 'setup shot is a Wayland PNG' || no 'setup PNG' "$OUT"
+has 'RESULT niri-first-login PASS' && ok 'greetd handed off to the desktop user' || no 'login PASS' "$OUT"
+has 'RESULT niri-greeter PASS (Wayland PNG' && ok 'returning greeter shot is a Wayland PNG' || no 'greeter PNG' "$OUT"
+
+# 2. The failure this probe was written for: product fine, no wl_output.
+run_probe no-output "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
+rc_is "$RC" 77 'a guest with no Wayland output SKIPs with rc 77'
+has 'RESULT niri-first-login SKIP (guest exposes no Wayland output' \
+  && ok 'the SKIP names the no-output environment' || no 'SKIP cause' "$OUT"
+has 'grim: no wl_output' && ok 'the SKIP quotes grim refusal' || no 'grim reason' "$OUT"
+if grep -qE '^RESULT [^ ]+ +PASS' <<<"$OUT"; then no 'unmeasurable boot printed a PASS' "$OUT"
+else ok 'an unmeasurable boot prints no PASS'; fi
+[[ ! -e "$T/setup.png" ]] && ok 'a SKIP leaves no screenshot to transfer' || no 'SKIP left a frame' 'setup.png exists'
+
+# 3. Real first-boot regressions must FAIL, each naming its own cause.
+GREETD_GONE="$(bin_for no-greetd greetd)"
+run_probe greetd-absent "$GREETD_GONE" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
+rc_is "$RC" 1 'missing greetd is a FAIL, not a SKIP'
+has 'greetd-binary-absent' && ok 'missing greetd is named' || no 'greetd cause' "$OUT"
+
+NIRI_GONE="$(bin_for no-niri niri)"
+run_probe niri-absent "$NIRI_GONE" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse STUB_NO_NIRI=1
+rc_is "$RC" 1 'missing niri is a FAIL, not a SKIP'
+has 'niri-binary-absent' && ok 'missing niri is named' || no 'niri cause' "$OUT"
+
+QS_GONE="$(bin_for no-qs qs)"
+run_probe setup-absent "$QS_GONE" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse STUB_NO_SETUP=1
+rc_is "$RC" 1 'missing shani-setup is a FAIL, not a SKIP'
+has 'shani-setup-not-running' && ok 'missing setup is named' || no 'setup cause' "$OUT"
+
+run_probe no-login-target "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse STUB_NO_LOGIN_TARGET=1
+rc_is "$RC" 1 'no login target is a FAIL, not a SKIP'
+has 'no-login-target' && ok 'missing login target is named' || no 'login target cause' "$OUT"
+
+run_probe failed-units "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse \
+  STUB_FAILED_UNITS='● greetd.service - Greeter daemon'
+rc_is "$RC" 1 'a failed login unit is a FAIL, not a SKIP'
+has 'failed-login-units' && ok 'failed service is named' || no 'failed unit cause' "$OUT"
+
+run_probe setup-stuck "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png \
+  QS_INITIAL='{"page":"account","problem":""}'
+rc_is "$RC" 1 'setup stuck on a live output is a FAIL'
+has 'setup never reported the welcome page on a live Niri output' \
+  && ok 'a real setup regression is named' || no 'setup stuck cause' "$OUT"
+
+# 4. A frame that is not a compositor PNG cannot pass as a UI.
+run_probe console-text "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=text
+rc_is "$RC" 1 'a console-text file is refused as a screenshot'
+has 'setup frame is not a Wayland PNG' && ok 'console text is named as no PNG' || no 'text frame cause' "$OUT"
+[[ ! -e "$T/setup.png" ]] && ok 'a refused frame is deleted' || no 'text frame kept' 'setup.png exists'
+
+run_probe tiny-png "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=tiny
+rc_is "$RC" 1 'a PNG with no frame bytes is refused'
+
+printf '\n%d ok, %d failed\n' "$pass" "$fail"
+(( fail == 0 ))

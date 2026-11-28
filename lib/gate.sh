@@ -169,6 +169,12 @@ cmd_gate() {
     log "════ gate: ${label} ════"
     ( "$@" ) || rc=$?
     names+=("$label"); rcs+=("$rc"); secs+=("$(( $(date +%s) - t0 ))")
+    if (( rc == 77 )); then
+      # A boot probe uses 77 for "unmeasurable here": the RESULT ... SKIP
+      # line (in the console log) names why. _gate_step only sees rc, so
+      # without this a SKIP could read as a clean step. It must still block.
+      warn "gate: ${label} SKIP (unmeasurable) - promotion blocked; see the console log for the RESULT ... SKIP cause"
+    fi
     (( rc == 0 )) || failed=1
     return "$rc"
   }
@@ -363,7 +369,11 @@ cmd_gate() {
   json="{\"profile\":\"${profile}\",\"candidate\":\"${candidate}\",\"iso\":\"${iso_date}\",\"baseline\":\"${stable:-}\",\"skip\":\"${skip//,/ }\",\"steps\":["
   log "════ gate summary (profile=${profile} candidate=${candidate} iso=${iso_date:-none} baseline=${stable:-none}) ════"
   for i in "${!names[@]}"; do
-    log "$(printf '  %-32s %-8s %5ss' "${names[$i]}" "$([[ ${rcs[$i]} -eq 0 ]] && echo PASS || echo "FAIL(${rcs[$i]})")" "${secs[$i]}")"
+    local verdict
+    if [[ ${rcs[$i]} -eq 0 ]]; then verdict=PASS
+    elif [[ ${rcs[$i]} -eq 77 ]]; then verdict="SKIP(blocked)"
+    else verdict="FAIL(${rcs[$i]})"; fi
+    log "$(printf '  %-32s %-8s %5ss' "${names[$i]}" "$verdict" "${secs[$i]}")"
     (( i == 0 )) || json+=","
     json+="{\"step\":\"${names[$i]}\",\"rc\":${rcs[$i]},\"seconds\":${secs[$i]}}"
   done

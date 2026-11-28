@@ -77,6 +77,7 @@ tests/run-web-client.sh         # real headless Chromium test of lib/web_client.
 tests/chronoa-singing-results.sh  # proves slot-tests/chronoa-singing.sh's style checks can go red (host, no docker)
 tests/sysctl-hardening-results.sh  # proves slot-tests/sysctl-hardening.sh's comparisons can go red (host, no docker)
 tests/pad-pointer-verify-results.sh  # proves boot-probes/pad-pointer-verify.sh can go red (host, no docker)
+tests/niri-first-login-results.sh # proves the Niri first-login probe can FAIL, SKIP and refuse console-text frames (host, no docker)
 tests/visual-progress-results.sh   # proves lib/visual_progress.py's framebuffer verdict goes both ways (host, no docker)
 ```
 
@@ -238,6 +239,15 @@ containers first.
   packages reports `SKIP` via `since` (fresh-user.sh), never a silent PASS.
   Verifying downloads uses a public-only keyring (`_release_keyring`);
   `gpg_prepare_keyring` needs the secret key and would fail on CI.
+- **A boot probe's SKIP is not a pass (2026-11-28).** `_gate_step` reads only
+  the step's rc, so a probe that printed SKIP and exited 0 would have counted
+  as a clean step. `niri-first-login.sh` uses rc 77 for "guest exposes no
+  Wayland output" and prints the exact observation in its `RESULT ... SKIP`
+  line; the gate names 77 `SKIP(blocked)` and blocks promotion. Missing
+  greetd/niri/qs, no login target, failed login units and a setup stuck on a
+  live output are FAILs, not SKIPs. `tests/niri-first-login-results.sh` and
+  `tests/gate-flow.sh` hold both sides; a console-text or truncated PNG is
+  never a UI frame.
 - **`iso-install` replays os-installer, it doesn't reinvent it.** The
   in-guest runner (`_isovm_runner`) mirrors installation_scripting.py /
   envvar_creator.py from the ISO: live user, pty, cwd `/`, ONLY the step's

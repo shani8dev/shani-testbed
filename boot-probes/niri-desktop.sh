@@ -30,6 +30,19 @@ has_output() {
   return 1
 }
 
+# A frame from the VGA text console is not a UI. grim must have painted a
+# real Wayland PNG; a console-text file or a truncated PNG cannot stand in
+# for a compositor frame (same contract as greeter-screen.sh).
+frame_ok() {
+  local file="$1" magic bytes
+  [[ -s "$file" ]] || return 1
+  magic="$(od -An -tx1 -N8 "$file" 2>/dev/null | tr -d ' \n')"
+  [[ "$magic" == 89504e470d0a1a0a ]] || return 1
+  bytes="$(stat -c %s "$file" 2>/dev/null || echo 0)"
+  (( bytes >= 8192 )) || return 1
+  return 0
+}
+
 shell_ipc() { timeout 10 qs -c shani ipc call shani "$@"; }
 state_matches() { shell_ipc state 2>/dev/null | jq -e "$@" >/dev/null 2>&1; }
 
@@ -37,11 +50,12 @@ capture() {
   local file="$shots/tour-$1.png"
   [[ "$1" != desktop ]] || file="$shots/desktop.png"
   sleep "$settle"
-  if ! timeout 20 grim "$file" || [[ ! -s "$file" ]]; then
-    echo "RESULT niri-$1 FAIL (no Wayland frame)" >&2
+  if ! timeout 20 grim "$file" || ! frame_ok "$file"; then
+    echo "RESULT niri-$1 FAIL (no Wayland PNG frame)" >&2
+    rm -f "$file"
     return 1
   fi
-  echo "RESULT niri-$1 PASS (Wayland frame)"
+  echo "RESULT niri-$1 PASS (Wayland PNG, $(stat -c %s "$file") bytes)"
 }
 
 open_surface() {
