@@ -288,8 +288,14 @@ setup_ipc set password "$password"
 setup_ipc set password2 "$password"
 unset password
 ipc_json "$(setup_ipc state)" | jq -e '.problem == ""' >/dev/null || fail "setup rejected the account details"
-setup_ipc next
-ipc_json "$(setup_ipc state)" | jq -e '.page == "chronoa"' >/dev/null || fail "setup did not reach the Chronoa page"
+# Keep the exact `next` call if the wizard refuses to advance: a refused IPC
+# identity and a stuck account step look identical from the page alone.
+[[ -n "$state_err_file" ]] || state_err_file="$(mktemp /tmp/niri-first-login-state.XXXXXX 2>/dev/null || true)"
+: > "${state_err_file:-/dev/null}" 2>/dev/null || true
+if next_out="$(setup_ipc next 2>"${state_err_file:-/dev/null}")"; then next_rc=0; else next_rc=$?; fi
+next_state="$(ipc_json "$(setup_ipc state)" 2>/dev/null || true)"
+ipc_json "$(setup_ipc state)" | jq -e '.page == "chronoa"' >/dev/null \
+  || fail "setup did not reach the Chronoa page (next rc=${next_rc}, next stdout=${next_out:-none}, next stderr=$(head -n 2 "${state_err_file:-/dev/null}" 2>/dev/null | tr '\n' ' '), state=${next_state:-none})"
 setup_ipc next
 
 uid=""

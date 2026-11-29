@@ -147,6 +147,9 @@ case "$cmd" in
     if [[ -r "$state" ]]; then cat "$state"; else printf '%s' '{"page":"welcome","problem":""}'; fi ;;
   next)
     page=$(jq -r '.page // "welcome"' "$state" 2>/dev/null || echo welcome)
+    if [[ -n "${STUB_QS_NEXT_FAIL:-}" && "$page" == account ]]; then
+      echo "stub qs: next refused" >&2; exit 4
+    fi
     case "$page" in
       welcome)  next=keyboard ;;
       keyboard) next=network ;;
@@ -244,6 +247,13 @@ STUB_QS_WARN=1 run_probe warn-prefix "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MOD
 rc_is "$RC" 0 'a WARN-prefixed IPC reply still completes setup'
 has 'RESULT niri-first-setup PASS (Wayland PNG' \
   && ok 'the probe parses JSON after the WARN' || no 'WARN prefix' "$OUT"
+
+# A refused Next from the account page must name the IPC failure, not read as
+# a stuck wizard. The stub refuses only that call.
+STUB_QS_NEXT_FAIL=1 run_probe next-refused "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 1 'a refused Next from account fails the gate'
+has 'setup did not reach the Chronoa page (next rc=4' \
+  && ok 'the Next rc and stderr are in the verdict' || no 'Next diagnostics' "$OUT"
 
 # 2. The failure this probe was written for: product fine, no wl_output.
 run_probe no-output "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
