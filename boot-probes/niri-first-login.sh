@@ -111,8 +111,56 @@ classify_no_output() {
 }
 
 greeter_cmd=(runuser -u greeter -- env "XDG_RUNTIME_DIR=$greeter_rt")
+
+# `qs ipc call` does not use a guessed name to find the shell: it resolves the
+# instance by XDG_RUNTIME_DIR + config path AND the caller's display tag. A
+# caller on another display is refused with rc 255 and NO JSON (measured in the
+# dev image against the real setup config, Quickshell 0.3.2: with the wrong
+# WAYLAND_DISPLAY it prints "No running instances ... Some instances on other
+# displays match"). Deriving the display from the niri socket filename made
+# `state` return nothing on a live boot, which read as a product failure.
+# Read the env of the running setup shell instead: that is the instance we
+# must talk to, and its private bus is forwarded with it.
+setup_env_file() {
+  local pid
+  pid="$(pgrep -u greeter -f '^(/usr/bin/)?qs -c shani-setup( |$)' 2>/dev/null | head -1 || true)"
+  if [[ -n "$pid" && -r "/proc/$pid/environ" ]]; then
+    printf '%s' "/proc/$pid/environ"
+    return 0
+  fi
+  # Host self-test stands in for /proc/<pid>/environ (no greeter process there).
+  if [[ -n "${NIRI_SETUP_ENV_FILE:-}" && -r "$NIRI_SETUP_ENV_FILE" ]]; then
+    printf '%s' "$NIRI_SETUP_ENV_FILE"
+    return 0
+  fi
+  return 1
+}
+setup_env_value() { # <key> <nul-separated env file>
+  local key="$1" file="$2" line
+  # No head/sed pipeline: closing it early writes "Broken pipe" 90 times on
+  # the console, once per poll, and buries the real verdict.
+  while IFS= read -r -d '' line; do
+    if [[ "$line" == "$key="* ]]; then printf '%s' "${line#*=}"; return 0; fi
+  done < "$file" 2>/dev/null
+  return 0
+}
 setup_ipc() {
-  timeout 10 "${greeter_cmd[@]}" env -u DISPLAY "WAYLAND_DISPLAY=$setup_display" \
+  local file="" bus="" display="" rtdir=""
+  file="$(setup_env_file || true)"
+  local -a ipc_env=(-u DISPLAY)
+  if [[ -n "$file" ]]; then
+    bus="$(setup_env_value DBUS_SESSION_BUS_ADDRESS "$file")"
+    display="$(setup_env_value WAYLAND_DISPLAY "$file")"
+    rtdir="$(setup_env_value XDG_RUNTIME_DIR "$file")"
+    [[ -z "$bus" ]] || ipc_env+=("DBUS_SESSION_BUS_ADDRESS=$bus")
+    [[ -z "$rtdir" ]] || ipc_env+=("XDG_RUNTIME_DIR=$rtdir")
+  fi
+  # Quickshell tags an instance with the display it was started on; the CLI
+  # must present the same tag. Fall back to the socket-derived display only
+  # when no setup process is there to ask.
+  [[ -n "$display" ]] || display="$setup_display"
+  ipc_env+=("WAYLAND_DISPLAY=$display")
+  timeout 10 "${greeter_cmd[@]}" env "${ipc_env[@]}" \
     XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland qs -c shani-setup ipc call setup "$@"
 }
 
@@ -147,6 +195,11 @@ done
 if (( ! ready )); then
   # A live output with no welcome page is a setup regression, not a SKIP.
   if record_outputs; then
+    # Say which failure this is. "No state" from a shell that is not running
+    # is a missing product, not a stuck wizard - both FAIL, but the name must
+    # send the reader to the right place.
+    setup_pid="$(pgrep -u greeter -f '^(/usr/bin/)?qs -c shani-setup( |$)' 2>/dev/null | head -1 || true)"
+    [[ -n "$setup_pid" ]] || fail "shani-setup is not running on a live Niri output"
     fail "setup never reported the welcome page on a live Niri output"
   fi
   classify_no_output
