@@ -44,7 +44,10 @@ frame_ok() {
 }
 
 shell_ipc() { timeout 10 qs -c shani ipc call shani "$@"; }
-state_matches() { shell_ipc state 2>/dev/null | jq -e "$@" >/dev/null 2>&1; }
+# Quickshell can print a locale WARN to stdout before its IPC JSON; feeding
+# that straight into jq makes every wait_for time out on a healthy shell.
+ipc_json() { awk '/^\{/{seen=1} seen{print}' <<<"$1"; }
+state_matches() { ipc_json "$(shell_ipc state 2>/dev/null)" | jq -e "$@" >/dev/null 2>&1; }
 
 capture() {
   local file="$shots/tour-$1.png"

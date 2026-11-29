@@ -56,4 +56,15 @@ reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' no
 reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' text
 reject 'niri-desktop FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' tiny
 reject 'niri-launcher FAIL' '{"winit":{"logical":{"width":390,"height":844}}}' yes
+# Quickshell can print a locale WARN before IPC JSON; a probe that pipes that
+# into jq times out on a healthy shell (the ISO gate saw this in 46236644705).
+source <(sed -n '/^ipc_json()/,/^}/p' "$root/boot-probes/niri-desktop.sh")
+warned=$'WARN: Detected locale "C" with character encoding "ANSI_X3.4-1968", which is not UTF-8.\n{"displays":"winit"}'
+[[ "$(ipc_json "$warned" | jq -r .displays)" == winit ]] \
+  && echo 'PASS: JSON after a locale WARN is parsed' \
+  || { echo 'FAIL: WARN-prefixed IPC JSON was not parsed'; exit 1; }
+[[ "$(printf '%s' "$warned" | jq -r .displays 2>/dev/null)" == winit ]] \
+  && { echo 'FAIL: the raw WARN still parses as JSON'; exit 1; } \
+  || echo 'PASS: negative control - raw WARN is not JSON'
+
 echo 'PASS: missing, mis-sized, text-only and unresponsive desktop sessions fail'
