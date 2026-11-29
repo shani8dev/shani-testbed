@@ -19,7 +19,6 @@ png = base64.b64decode(
 open(f"{sys.argv[1]}/desktop.png", "wb").write(png)
 import os
 os.makedirs(f"{sys.argv[1]}/tour", exist_ok=True)
-open(f"{sys.argv[1]}/tour/tour-launcher.png", "wb").write(png)
 PY
 mkdir -p "$temp/tour"
 DESKTOP_TOUR_STEPS=(calculator)
