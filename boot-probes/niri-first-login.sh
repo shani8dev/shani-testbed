@@ -182,6 +182,14 @@ setup_ipc() {
     XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland qs -c shani-setup ipc call setup "$@"
 }
 
+# Quickshell 0.3.2 prints a locale WARN to STDOUT before its IPC JSON
+# ("WARN: Detected locale C ... ANSI_X3.4-1968" on a fresh ISO). Piping that
+# straight into jq silently yields "no page", which looks exactly like a
+# stuck wizard. Keep only the JSON object, from its opening brace onwards.
+ipc_json() {
+  awk '/^\{/{seen=1} seen{print}' <<<"$1"
+}
+
 # Keep the rc and both streams of the exact command the wait loop uses.
 # `setup_ipc state | jq -e ...` used to reduce a refused call to "no match",
 # which read as a stuck wizard instead of a wrong IPC identity or a dead shell.
@@ -192,7 +200,7 @@ diag_state() {
   state_rc="$rc"
   state_stdout="$(printf '%s\n' "$out" | head -n 3 || true)"
   state_stderr="$(head -n 3 "${state_err_file:-/dev/null}" 2>/dev/null || true)"
-  page="$(printf '%s' "$out" | jq -r '.page // empty' 2>/dev/null | head -n 1 || true)"
+  page="$(ipc_json "$out" | jq -r '.page // empty' 2>/dev/null | head -n 1 || true)"
   [[ -n "$page" ]] && last_page="$page"
   [[ "$page" == welcome ]]
 }
@@ -268,7 +276,7 @@ echo "RESULT niri-first-setup PASS (Wayland PNG, ${frame_info})"
 
 for page in keyboard network time account; do
   setup_ipc next
-  setup_ipc state | jq -e --arg page "$page" '.page == $page' >/dev/null \
+  ipc_json "$(setup_ipc state)" | jq -e --arg page "$page" '.page == $page' >/dev/null \
     || fail "setup did not advance to ${page}"
 done
 # Throwaway account in the gate's disposable guest. Setup's IPC uses the same
@@ -279,9 +287,9 @@ setup_ipc set username "$user"
 setup_ipc set password "$password"
 setup_ipc set password2 "$password"
 unset password
-setup_ipc state | jq -e '.problem == ""' >/dev/null || fail "setup rejected the account details"
+ipc_json "$(setup_ipc state)" | jq -e '.problem == ""' >/dev/null || fail "setup rejected the account details"
 setup_ipc next
-setup_ipc state | jq -e '.page == "chronoa"' >/dev/null || fail "setup did not reach the Chronoa page"
+ipc_json "$(setup_ipc state)" | jq -e '.page == "chronoa"' >/dev/null || fail "setup did not reach the Chronoa page"
 setup_ipc next
 
 uid=""

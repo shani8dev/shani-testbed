@@ -141,6 +141,9 @@ cmd="${6:-}"   # qs -c shani-setup ipc call setup <cmd> [values...]
 state="${STUB_QS_STATE:?}"
 case "$cmd" in
   state)
+    # Real Quickshell 0.3.2 prints a locale WARN to stdout before its JSON on
+    # a fresh ISO. A probe that pipes this straight into jq sees no page.
+    [[ -z "${STUB_QS_WARN:-}" ]] || printf '%s\n' 'WARN: Detected locale "C" with character encoding "ANSI_X3.4-1968", which is not UTF-8.'
     if [[ -r "$state" ]]; then cat "$state"; else printf '%s' '{"page":"welcome","problem":""}'; fi ;;
   next)
     page=$(jq -r '.page // "welcome"' "$state" 2>/dev/null || echo welcome)
@@ -235,6 +238,12 @@ rc_is "$RC" 0 'a live Niri output completes setup, login and greeter return'
 has 'RESULT niri-first-setup PASS (Wayland PNG' && ok 'setup shot is a Wayland PNG' || no 'setup PNG' "$OUT"
 has 'RESULT niri-first-login PASS' && ok 'greetd handed off to the desktop user' || no 'login PASS' "$OUT"
 has 'RESULT niri-greeter PASS (Wayland PNG' && ok 'returning greeter shot is a Wayland PNG' || no 'greeter PNG' "$OUT"
+
+# Quickshell's locale WARN is not a stuck wizard: the JSON after it is valid.
+STUB_QS_WARN=1 run_probe warn-prefix "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 0 'a WARN-prefixed IPC reply still completes setup'
+has 'RESULT niri-first-setup PASS (Wayland PNG' \
+  && ok 'the probe parses JSON after the WARN' || no 'WARN prefix' "$OUT"
 
 # 2. The failure this probe was written for: product fine, no wl_output.
 run_probe no-output "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
@@ -341,6 +350,17 @@ rc_is "$RC" 77 'a misclassified live-output fault reads as SKIP in the mutant'
 if diag_ok "$RC" "$OUT" account; then
   no 'a product fault misread as SKIP still passes the control' "$OUT"
 else ok 'a misclassified product fault FAILs the negative control'; fi
+
+MUT_NO_JSON_FILTER="$T/mut-no-json-filter"
+sed 's/ipc_json "$out" | jq/printf %s "$out" | jq/' "$probe" > "$MUT_NO_JSON_FILTER"
+grep -qF 'printf %s "$out" | jq' "$MUT_NO_JSON_FILTER" \
+  && ok 'WARN-filter mutant applied' \
+  || no 'WARN-filter mutant matched nothing' 'sed did not change the probe'
+PROBE_OVERRIDE="$MUT_NO_JSON_FILTER" STUB_QS_WARN=1 run_probe mutant-warn "$GOOD" \
+  STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 1 'a probe that pipes WARN text into jq fails on a live output'
+has 'RESULT niri-first-login FAIL' \
+  && ok 'the WARN-filter control names the product verdict' || no 'WARN-filter verdict' "$OUT"
 
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))
