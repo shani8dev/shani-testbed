@@ -104,6 +104,20 @@ _isovm_disk_args() {  # <bus> -> ISOVM_DISK_ARGS
 
 # <label> <console-log> <boot-from: iso|disk> — starts swtpm + qemu in the
 # background; sets ISOVM_PID / ISOVM_TPM_PID.
+# QEMU under KVM can segfault on some CI hosts (Promote Latest to Stable
+# 46288542295, qemu-system-x86_64 core dumped in iso:first-login). A TCG boot
+# is slower but exercises the same image, so CI can opt out of KVM with
+# SHANIOS_TEST_ISOVM_TCG=1 (forwarded by run_in_container.sh).
+_isovm_accel() {
+  if [[ -n "${SHANIOS_TEST_ISOVM_TCG:-}" ]]; then
+    ACCEL_ARGS=(-accel tcg)
+  elif [[ -w "${SHANIOS_TEST_KVM_PATH:-/dev/kvm}" ]]; then
+    ACCEL_ARGS=(-accel kvm -cpu host)
+  else
+    ACCEL_ARGS=(-accel tcg)
+  fi
+}
+
 _isovm_start() {
   local label="$1" console="$2" from="$3"
   # swtpm.log too: one left by an earlier run (another uid, e.g. vmspawn's
@@ -127,7 +141,8 @@ _isovm_start() {
   local i; for (( i=0; i<50; i++ )); do [[ -S "${ISOVM}/swtpm.sock" ]] && break; sleep 0.2; done
   [[ -S "${ISOVM}/swtpm.sock" ]] \
     || die "iso-install: swtpm did not start: $(tail -3 "${ISOVM}/swtpm.log" 2>/dev/null | tr '\n' ' ')"
-  local -a accel=(-accel tcg) media=() dbg=() display=(-display none) qemu_env=()
+  local -a accel=() media=() dbg=() display=(-display none) qemu_env=()
+  _isovm_accel; accel=("${ACCEL_ARGS[@]}")
   if [[ "${ISOVM_GPU_ARGS[*]}" == *virtio-vga-gl* ]]; then
     APP_OUT="$ISOVM"
     _app_start_display virtual 1280x800
@@ -138,7 +153,7 @@ _isovm_start() {
   fi
   if [[ "$from" == iso ]]; then _isovm_disk_args "${ISOVM_DISK_BUS:-virtio}"
   else _isovm_disk_args "${ISOVM_BOOT_DISK_BUS:-${ISOVM_DISK_BUS:-virtio}}"; fi
-  [[ -w /dev/kvm ]] && accel=(-accel kvm -cpu host)
+
   if [[ "$from" == iso ]]; then
     media=(-drive "file=${ISO_FILE},if=none,id=cd,media=cdrom,readonly=on" -device ide-cd,drive=cd,bus=ide.0,bootindex=1)
   else

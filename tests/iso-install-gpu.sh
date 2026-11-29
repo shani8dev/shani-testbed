@@ -47,5 +47,20 @@ check "virtio boot keeps card0 as std VGA" "$(grep -c -- '-vga std' "$REC" || tr
 check "virtio boot adds virtio-vga" "$(grep -c 'device virtio-vga' "$REC" || true)" "1"
 check "virtio boot does not disable the std VGA" "$(grep -c -- '-vga none' "$REC" || true)" "0"
 
+# KVM can segfault on a CI host; TCG is a slower but valid fallback. The
+# override must actually change QEMU's accel args, and the mutant that ignores
+# it must go red.
+: > "$TMP/kvm"; chmod 666 "$TMP/kvm"
+SHANIOS_TEST_KVM_PATH="$TMP/kvm" _isovm_accel
+check "default uses writable KVM" "${ACCEL_ARGS[*]}" "-accel kvm -cpu host"
+SHANIOS_TEST_KVM_PATH="$TMP/kvm" SHANIOS_TEST_ISOVM_TCG=1 _isovm_accel
+check "TCG override avoids KVM" "${ACCEL_ARGS[*]}" "-accel tcg"
+sed 's/\[\[ -n "${SHANIOS_TEST_ISOVM_TCG:-}" \]\]/false/' "$ROOT/lib/isoinstall.sh" > "$TMP/mutant.sh"
+source <(sed -n '/^_isovm_accel()/,/^}/p' "$TMP/mutant.sh")
+SHANIOS_TEST_KVM_PATH="$TMP/kvm" SHANIOS_TEST_ISOVM_TCG=1 _isovm_accel
+[[ "${ACCEL_ARGS[*]}" == "-accel tcg" ]] \
+  && no "TCG mutant matched nothing" "the override still worked" \
+  || ok "a mutant that ignores the TCG override goes red"
+
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
