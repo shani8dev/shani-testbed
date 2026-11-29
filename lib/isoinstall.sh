@@ -109,7 +109,7 @@ _isovm_start() {
   # swtpm.log too: one left by an earlier run (another uid, e.g. vmspawn's
   # swtpm) made swtpm exit at once with "Could not open logfile for writing",
   # and qemu then failed on the missing socket with no hint why
-  rm -f "${ISOVM}"/{qga,qmp,swtpm,serial}.sock "${ISOVM}/swtpm.log"
+  rm -f "${ISOVM}"/{qga,qmp,swtpm,serial,debug}.sock "${ISOVM}/swtpm.log"
   # The TPM state must belong to whoever runs swtpm now. swtpm drops its
   # capabilities, so root cannot read a 0640 tpm2-00.permall a previous run
   # left owned by another uid - and every firmware boot after the first died
@@ -131,8 +131,10 @@ _isovm_start() {
   if [[ "${ISOVM_GPU_ARGS[*]}" == *virtio-vga-gl* ]]; then
     APP_OUT="$ISOVM"
     _app_start_display virtual 1280x800
-    display=(-display sdl,gl=on)
-    qemu_env=("DISPLAY=$APP_DISPLAY" "LIBGL_ALWAYS_SOFTWARE=1")
+    # CI repeatedly lost the QEMU process during first setup with SDL/GL.
+    # Use GTK's GL display on the private X server for the same guest GPU.
+    display=(-display gtk,gl=on)
+    qemu_env=("DISPLAY=$APP_DISPLAY" "GDK_BACKEND=x11" "LIBGL_ALWAYS_SOFTWARE=1")
   fi
   if [[ "$from" == iso ]]; then _isovm_disk_args "${ISOVM_DISK_BUS:-virtio}"
   else _isovm_disk_args "${ISOVM_BOOT_DISK_BUS:-${ISOVM_DISK_BUS:-virtio}}"; fi
@@ -331,7 +333,18 @@ _isovm_console_exec() {  # <boot log (unused)> <cmd> <timeout>
   sum=$(printf '%s' "$cmd" | sha256sum | cut -c1-16)
   off=$(stat -c %s "$log")
   _isovm_type "echo $b64 | base64 -d > /tmp/ce.sh; if [ \"\$(sha256sum < /tmp/ce.sh | cut -c1-16)\" = $sum ]; then SYSTEMD_PAGER=cat PAGER=cat bash /tmp/ce.sh 2>&1 </dev/null; else (exit 97); fi; echo CE_RC=\$?_END" "$sock"
-  _isovm_wait_log "$log" "$off" 'CE_RC=[0-9]+_END' "$to" || { _isovm_console_tail "$log" "$off"; warn "console-exec: no result in ${to}s"; return 93; }
+  if ! _isovm_wait_log "$log" "$off" 'CE_RC=[0-9]+_END' "$to"; then
+    _isovm_console_tail "$log" "$off"
+    if kill -0 "$ISOVM_PID" 2>/dev/null; then
+      warn "console-exec: no result in ${to}s"
+    else
+      rc=0
+      wait "$ISOVM_PID" || rc=$?
+      warn "console-exec: QEMU exited before the guest returned a result (status ${rc})"
+      tail -n 20 "${ISOVM}/qemu-installed.log" >&2
+    fi
+    return 93
+  fi
   rc=$(tail -c +"$(( off + 1 ))" "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -aoE 'CE_RC=[0-9]+_END' | tail -1 | tr -cd '0-9')
   log "iso-install: console-exec output (rc=${rc}):"
   tail -c +"$(( off + 1 ))" "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g' \
@@ -414,8 +427,16 @@ _isovm_boot_installed() {  # <timeout> [expected slot]
     local get src dst
     for get in ${ISOVM_CONSOLE_GET}; do
       src="${get%%:*}"; dst="${get#*:}"
-      _isovm_console_get "$src" "$dst" || ISOVM_CONSOLE_GET_RC=$?
-      log "iso-install: console-get ${src} -> ${dst}"
+      if ! kill -0 "$ISOVM_PID" 2>/dev/null; then
+        warn "console-get: cannot collect guest files because QEMU exited"
+        ISOVM_CONSOLE_GET_RC=96
+        break
+      fi
+      if _isovm_console_get "$src" "$dst"; then
+        log "iso-install: console-get ${src} -> ${dst}"
+      else
+        ISOVM_CONSOLE_GET_RC=$?
+      fi
     done
   fi
   ISOVM_SCREEN_RC=0
@@ -519,7 +540,7 @@ cmd_iso_install() {
             pacman -S --needed --noconfirm \
               qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga \
               qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-vga-gl \
-              qemu-ui-sdl qemu-ui-opengl xorg-server-xvfb mesa >/dev/null \
+              qemu-ui-gtk qemu-ui-opengl xorg-server-xvfb mesa >/dev/null \
               || die "iso-install: could not install the VirGL display packages" ;;
     *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio|virgl)" ;;
   esac
