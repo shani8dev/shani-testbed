@@ -248,6 +248,26 @@ containers first.
   live output are FAILs, not SKIPs. `tests/niri-first-login-results.sh` and
   `tests/gate-flow.sh` hold both sides; a console-text or truncated PNG is
   never a UI frame.
+- **A `qs ipc call` caller must share the running shell's display tag — not
+  just its runtime dir (2026-11-29).** Run 46211466287 failed
+  `iso:first-login` with "setup never reported the welcome page on a live
+  Niri output" although a DRM output was up. The probe guessed
+  `WAYLAND_DISPLAY` from the niri IPC socket name and never passed the private
+  bus `dbus-run-session` gave shani-setup. Measured against the real setup
+  config in `shani-shell-dev` (Quickshell 0.3.2): the CLI resolves an instance
+  by `XDG_RUNTIME_DIR` + config path **+ the caller's display tag**, and a
+  caller on another display gets rc 255 and **no JSON** ("No running
+  instances … Some instances on other displays match"). The bus alone is not
+  the mechanism — a bogus `DBUS_SESSION_BUS_ADDRESS` still answered; a wrong
+  `WAYLAND_DISPLAY=wayland-1.sock` did not. `niri-first-login.sh` now reads
+  `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` from
+  `/proc/<setup pid>/environ` and calls the shell with those, falling back to
+  the socket-derived display only when no setup process exists (then a live
+  output with no state is still a FAIL). `tests/niri-first-login-results.sh`
+  stubs a shell that refuses a wrong bus or display; dropping either from the
+  probe turns it red. **Generalises: a CLI's "no running instance" can mean
+  "wrong identity", not "no product" — never let that read as a product FAIL
+  without checking the caller's identity first.**
 - **`iso-install` replays os-installer, it doesn't reinvent it.** The
   in-guest runner (`_isovm_runner`) mirrors installation_scripting.py /
   envvar_creator.py from the ISO: live user, pty, cwd `/`, ONLY the step's

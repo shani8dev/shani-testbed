@@ -81,6 +81,8 @@ STUB
 cat >"$T/stubs/pgrep" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
+  *'-u greeter'*'qs -c shani-setup'*)
+                           [[ "${STUB_NO_SETUP:-0}" != 1 ]] && echo 999 ;;
   *'-u greeter'*)          [[ "${STUB_NO_GREETER:-0}" != 1 ]] ;;
   *'-x niri'*)             [[ "${STUB_NO_NIRI:-0}" != 1 ]] ;;
   *'qs -c shani-setup'*)   [[ "${STUB_NO_SETUP:-0}" != 1 ]] ;;
@@ -99,6 +101,17 @@ cat >"$T/stubs/qs" <<'STUB'
 #!/usr/bin/env bash
 # Only the setup IPC the probe uses: state / next / set. The state file makes
 # the page sequence observable, so a probe that stops early cannot look green.
+# Quickshell refuses a caller whose display tag differs from the running
+# instance, and the probe forwards the shell's private bus too. The stub
+# answers only to the exact environment the running setup process has, so a
+# probe that guesses either one from the debug shell gets no JSON and must
+# FAIL, not pass by accident.
+if [[ -n "${STUB_EXPECT_BUS:-}" && "${DBUS_SESSION_BUS_ADDRESS:-}" != "$STUB_EXPECT_BUS" ]]; then
+  echo "stub qs: wrong or missing session bus" >&2; exit 3
+fi
+if [[ -n "${STUB_EXPECT_DISPLAY:-}" && "${WAYLAND_DISPLAY:-}" != "$STUB_EXPECT_DISPLAY" ]]; then
+  echo "stub qs: wrong display ${WAYLAND_DISPLAY:-none}" >&2; exit 4
+fi
 cmd="${6:-}"   # qs -c shani-setup ipc call setup <cmd> [values...]
 state="${STUB_QS_STATE:?}"
 case "$cmd" in
@@ -165,17 +178,28 @@ bin_for() { # <name> [stub to omit ...]
 }
 GOOD="$(bin_for good)"
 
+# Stand in for /proc/<setup pid>/environ. The display deliberately differs
+# from the socket-derived `wayland-1`: a probe that guesses from the socket
+# instead of reading the running shell's env must not reach the stub.
+STUB_BUS='unix:path=/tmp/stub-greeter-bus'
+printf 'DBUS_SESSION_BUS_ADDRESS=%s\0WAYLAND_DISPLAY=wayland-9\0XDG_RUNTIME_DIR=%s\0' \
+  "$STUB_BUS" "$T/runtime" > "$T/setup-env"
+STUB_EXPECT=(STUB_EXPECT_BUS="$STUB_BUS" STUB_EXPECT_DISPLAY=wayland-9
+  NIRI_SETUP_ENV_FILE="$T/setup-env")
+
 run_probe() { # <label> <bin> [VAR=value ...]
-  local label="$1" bin="$2" state="$T/qs-state-$1" a initial=""; shift 2
+  local label="$1" bin="$2" state="$T/qs-state-$1" a initial="" env_file="$T/setup-env"; shift 2
   for a in "$@"; do
     [[ "$a" == QS_INITIAL=* ]] && initial="${a#QS_INITIAL=}"
+    [[ "$a" == SETUP_ENV_FILE=* ]] && env_file="${a#SETUP_ENV_FILE=}"
   done
   rm -f "$state" "$T/setup.png" "$T/greeter.png"
   rm -rf "$T/shots"; mkdir -p "$T/shots"
   [[ -z "$initial" ]] || printf '%s' "$initial" > "$state"
   OUT="$(env PATH="$bin:/usr/bin:/bin" STUB_QS_STATE="$state" \
-    NIRI_GREETER_RUNTIME_ROOT="$T/runtime" NIRI_USER_RUNTIME_ROOT="$T/user" "$@" \
-    bash "$probe" "$T/setup.png" "$T/desktop-probe" "$T/shots" "$T/greeter.png" 2>&1)"
+    "${STUB_EXPECT[@]}" NIRI_SETUP_ENV_FILE="$env_file" \
+    NIRI_GREETER_RUNTIME_ROOT="$T/runtime" NIRI_USER_RUNTIME_ROOT="$T/user" \
+    "$@" bash "$probe" "$T/setup.png" "$T/desktop-probe" "$T/shots" "$T/greeter.png" 2>&1)"
   RC=$?
   echo "--- $label (rc=$RC)"
 }
@@ -213,6 +237,11 @@ run_probe setup-absent "$QS_GONE" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse STUB_N
 rc_is "$RC" 1 'missing shani-setup is a FAIL, not a SKIP'
 has 'shani-setup-not-running' && ok 'missing setup is named' || no 'setup cause' "$OUT"
 
+run_probe setup-absent-live "$QS_GONE" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_NO_SETUP=1
+rc_is "$RC" 1 'no setup shell on a live output is a FAIL, not a SKIP'
+has 'shani-setup is not running on a live Niri output' \
+  && ok 'a missing setup shell is named on a live output' || no 'live setup cause' "$OUT"
+
 run_probe no-login-target "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse STUB_NO_LOGIN_TARGET=1
 rc_is "$RC" 1 'no login target is a FAIL, not a SKIP'
 has 'no-login-target' && ok 'missing login target is named' || no 'login target cause' "$OUT"
@@ -236,6 +265,27 @@ has 'setup frame is not a Wayland PNG' && ok 'console text is named as no PNG' |
 
 run_probe tiny-png "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=tiny
 rc_is "$RC" 1 'a PNG with no frame bytes is refused'
+
+# 5. IPC identity controls. The stub only answers a caller carrying the
+# display and private session bus of the running setup shell. The positive
+# case above already proves they are forwarded; these prove the refusal is
+# real, so a probe that guessed from the debug shell cannot pass by accident.
+WRONG_BUS="$T/wrong-bus-env"
+printf 'DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/not-the-shell-bus\0WAYLAND_DISPLAY=wayland-9\0XDG_RUNTIME_DIR=%s\0' \
+  "$T/runtime" > "$WRONG_BUS"
+run_probe wrong-bus "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png \
+  SETUP_ENV_FILE="$WRONG_BUS"
+rc_is "$RC" 1 'a caller on the wrong session bus cannot read setup state'
+has 'stub qs: wrong or missing session bus' \
+  && ok 'the wrong bus is named as the IPC refusal' || no 'wrong bus cause' "$OUT"
+
+WRONG_DISPLAY="$T/wrong-display-env"
+printf 'DBUS_SESSION_BUS_ADDRESS=%s\0WAYLAND_DISPLAY=wayland-8\0XDG_RUNTIME_DIR=%s\0' \
+  "$STUB_BUS" "$T/runtime" > "$WRONG_DISPLAY"
+run_probe wrong-display "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png \
+  SETUP_ENV_FILE="$WRONG_DISPLAY"
+rc_is "$RC" 1 'a caller on the wrong display cannot read setup state'
+has 'stub qs: wrong display' && ok 'the wrong display is named' || no 'wrong display cause' "$OUT"
 
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))
