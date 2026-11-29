@@ -120,6 +120,13 @@ exit 0
 STUB
 cat >"$T/stubs/niri" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$*" == *"action quit"* ]]; then
+  if [[ -n "${STUB_NIRI_OLD_QUIT:-}" && "$*" == *--skip-confirmation* ]]; then
+    echo 'Error: error communicating with niri' >&2
+    exit 1
+  fi
+  exit 0
+fi
 printf '%s\n' "${STUB_OUTPUTS:?STUB_OUTPUTS not set}"
 STUB
 cat >"$T/stubs/qs" <<'STUB'
@@ -268,6 +275,13 @@ rc_is "$RC" 0 'an older account Next that starts apply still passes the gate'
 has 'RESULT niri-first-login PASS' \
   && ok 'the older apply-from-account flow is accepted' || no 'old flow' "$OUT"
 
+# An older niri rejects `quit --skip-confirmation`; the probe must retry the
+# plain action and still check the returning greeter.
+STUB_NIRI_OLD_QUIT=1 run_probe old-quit "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 0 'an older niri quit flag still reaches the returning greeter'
+has 'RESULT niri-greeter PASS' \
+  && ok 'the old quit form still yields a greeter check' || no 'old quit form' "$OUT"
+
 # 2. The failure this probe was written for: product fine, no wl_output.
 run_probe no-output "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
 rc_is "$RC" 77 'a guest with no Wayland output SKIPs with rc 77'
@@ -394,6 +408,17 @@ PROBE_OVERRIDE="$MUT_NO_OLD_FLOW" STUB_QS_OLD_FLOW=1 run_probe mutant-old-flow "
 rc_is "$RC" 1 'a probe that rejects the older flow fails the control'
 has 'setup did not advance past the account page' \
   && ok 'the old-flow control names the account page' || no 'old-flow verdict' "$OUT"
+
+MUT_NO_QUIT_FALLBACK="$T/mut-no-quit-fallback"
+sed '/niri msg action quit >\/dev\/null 2>&1 || true/d' "$probe" > "$MUT_NO_QUIT_FALLBACK"
+(( $(grep -c 'action quit >/dev/null' "$MUT_NO_QUIT_FALLBACK") < $(grep -c 'action quit >/dev/null' "$probe") )) \
+  && ok 'quit-fallback mutant removed the retry' \
+  || no 'quit-fallback mutant matched nothing' 'sed did not change the probe'
+PROBE_OVERRIDE="$MUT_NO_QUIT_FALLBACK" STUB_NIRI_OLD_QUIT=1 run_probe mutant-old-quit "$GOOD" \
+  STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+[[ "$RC" -ne 0 ]] \
+  && ok 'a probe without the old quit retry fails the control' \
+  || no 'quit fallback control' 'the mutant returned success'
 
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))

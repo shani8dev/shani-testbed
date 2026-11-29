@@ -325,7 +325,13 @@ echo "RESULT niri-first-login PASS (greetd started the user desktop)"
 
 user_sockets=("$user_rt/$uid"/niri.wayland-*.sock)
 [[ -S "${user_sockets[0]}" ]] || fail "the logged-in user has no Niri socket"
-"${as_user[@]}" env "NIRI_SOCKET=${user_sockets[0]}" niri msg action quit --skip-confirmation
+# Niri before the 2026-11 update has no --skip-confirmation on `quit`: it
+# returns a CLI parse error, which used to abort the probe before the returning
+# greeter was checked. Try the modern form, then the plain action; if neither
+# works the loop below still fails honestly when no greeter comes back.
+if ! "${as_user[@]}" env "NIRI_SOCKET=${user_sockets[0]}" niri msg action quit --skip-confirmation >/dev/null 2>&1; then
+  "${as_user[@]}" env "NIRI_SOCKET=${user_sockets[0]}" niri msg action quit >/dev/null 2>&1 || true
+fi
 for ((attempt=0; attempt<90; attempt++)); do
   if pgrep -u greeter -f '^(/usr/bin/)?qs -c shani-greeter( |$)' >/dev/null && record_outputs; then
     if capture_frame "$greeter_frame"; then
