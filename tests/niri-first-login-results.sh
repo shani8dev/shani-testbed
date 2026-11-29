@@ -15,6 +15,28 @@ no() { printf 'FAIL %s -- %s\n' "$1" "$2"; fail=$((fail + 1)); }
 rc_is() { [[ "$1" == "$2" ]] && ok "$3" || no "$3" "expected rc $2, got $1"; }
 has() { grep -qF -- "$1" <<<"$OUT"; }
 
+# The FAIL diagnostic contract. Used both on the real probe and on mutants, so
+# a missing DIAG line or a live-output fault read as SKIP turns this red.
+diag_ok() { # <rc> <out> <last page>
+  local rc="$1" out="$2" page="$3" tag
+  [[ "$rc" == 1 ]] || return 1
+  grep -qF 'RESULT niri-first-login FAIL (setup never reported the welcome page on a live Niri output)' <<<"$out" || return 1
+  grep -qF 'RESULT niri-first-login SKIP' <<<"$out" && return 1
+  for tag in 'DIAG setup-proc:' 'DIAG niri-proc:' 'DIAG greetd-journal' \
+             'DIAG niri-outputs' 'DIAG state-rc:' 'DIAG state-stdout:' \
+             'DIAG state-stderr:' 'DIAG last-page:'; do
+    grep -qF -- "$tag" <<<"$out" || return 1
+  done
+  grep -qE '^DIAG state-rc: [0-9]+$' <<<"$out" || return 1
+  grep -qE '^DIAG setup-proc: .+' <<<"$out" || return 1
+  grep -qE '^DIAG niri-proc: .+' <<<"$out" || return 1
+  grep -qF 'stub journal: greetd started' <<<"$out" || return 1
+  grep -qF 'logical' <<<"$out" || return 1
+  grep -qF 'DIAG state-stdout: {"page":"account"' <<<"$out" || return 1
+  grep -qF "DIAG last-page: $page" <<<"$out" || return 1
+  return 0
+}
+
 T=$(mktemp -d /tmp/niri-first-login-selftest.XXXXXX)
 trap 'kill "${server:-}" "${user_server:-}" 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/stubs" "$T/runtime" "$T/user/1000" "$T/home"
@@ -81,6 +103,9 @@ STUB
 cat >"$T/stubs/pgrep" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
+  *'-af'*'qs -c shani-setup'*)
+                           [[ "${STUB_NO_SETUP:-0}" != 1 ]] && echo '999 /usr/bin/qs -c shani-setup' ;;
+  *'-af'*'niri'*)          [[ "${STUB_NO_NIRI:-0}" != 1 ]] && echo '999 /usr/bin/niri' ;;
   *'-u greeter'*'qs -c shani-setup'*)
                            [[ "${STUB_NO_SETUP:-0}" != 1 ]] && echo 999 ;;
   *'-u greeter'*)          [[ "${STUB_NO_GREETER:-0}" != 1 ]] ;;
@@ -199,7 +224,7 @@ run_probe() { # <label> <bin> [VAR=value ...]
   OUT="$(env PATH="$bin:/usr/bin:/bin" STUB_QS_STATE="$state" \
     "${STUB_EXPECT[@]}" NIRI_SETUP_ENV_FILE="$env_file" \
     NIRI_GREETER_RUNTIME_ROOT="$T/runtime" NIRI_USER_RUNTIME_ROOT="$T/user" \
-    "$@" bash "$probe" "$T/setup.png" "$T/desktop-probe" "$T/shots" "$T/greeter.png" 2>&1)"
+    "$@" bash "${PROBE_OVERRIDE:-$probe}" "$T/setup.png" "$T/desktop-probe" "$T/shots" "$T/greeter.png" 2>&1)"
   RC=$?
   echo "--- $label (rc=$RC)"
 }
@@ -256,6 +281,9 @@ run_probe setup-stuck "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png \
 rc_is "$RC" 1 'setup stuck on a live output is a FAIL'
 has 'setup never reported the welcome page on a live Niri output' \
   && ok 'a real setup regression is named' || no 'setup stuck cause' "$OUT"
+if diag_ok "$RC" "$OUT" account; then
+  ok 'FAIL carries processes, greetd tail, outputs, state rc/streams and page'
+else no 'FAIL diagnostics' "$OUT"; fi
 
 # 4. A frame that is not a compositor PNG cannot pass as a UI.
 run_probe console-text "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=text
@@ -286,6 +314,33 @@ run_probe wrong-display "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png \
   SETUP_ENV_FILE="$WRONG_DISPLAY"
 rc_is "$RC" 1 'a caller on the wrong display cannot read setup state'
 has 'stub qs: wrong display' && ok 'the wrong display is named' || no 'wrong display cause' "$OUT"
+
+# 6. Negative controls. A mutant with the diagnostic call removed must fail
+# diag_ok; a mutant that classifies a live-output stuck setup as unmeasurable
+# must fail the verdict half of it. Both sed expressions are checked for a
+# match, or the control would be a no-op that passes as a rubber stamp.
+MUT_NO_DIAG="$T/mut-no-diag"
+sed 's/^    diagnose_block$/    :/' "$probe" > "$MUT_NO_DIAG"
+(( $(grep -c 'diagnose_block' "$MUT_NO_DIAG") < $(grep -c 'diagnose_block' "$probe") )) \
+  && ok 'missing-diagnostic mutant removed the call' \
+  || no 'missing-diagnostic mutant matched nothing' 'sed did not change the probe'
+PROBE_OVERRIDE="$MUT_NO_DIAG" run_probe mutant-no-diag "$GOOD" \
+  STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png QS_INITIAL='{"page":"account","problem":""}'
+if diag_ok "$RC" "$OUT" account; then
+  no 'a probe with no diagnostics still passes the control' "$OUT"
+else ok 'a missing diagnostic FAILs the negative control'; fi
+
+MUT_MISCLASS="$T/mut-misclass"
+sed 's/^  if record_outputs; then$/  if false; then/' "$probe" > "$MUT_MISCLASS"
+grep -qF '  if false; then' "$MUT_MISCLASS" \
+  && ok 'misclassification mutant applied' \
+  || no 'misclassification mutant matched nothing' 'sed did not change the probe'
+PROBE_OVERRIDE="$MUT_MISCLASS" run_probe mutant-misclass "$GOOD" \
+  STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png QS_INITIAL='{"page":"account","problem":""}'
+rc_is "$RC" 77 'a misclassified live-output fault reads as SKIP in the mutant'
+if diag_ok "$RC" "$OUT" account; then
+  no 'a product fault misread as SKIP still passes the control' "$OUT"
+else ok 'a misclassified product fault FAILs the negative control'; fi
 
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))

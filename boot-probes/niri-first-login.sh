@@ -20,13 +20,24 @@ SKIP_RC=77
 last_outputs=""
 grimmer="grim wrote no frame"
 frame_info=""
+diagnosed=0
+state_rc=""
+state_stdout=""
+state_stderr=""
+last_page=""
+state_err_file=""
 
 diagnose() {
   local result=$?
-  if (( result )); then
+  # A FAIL already printed a labelled, shorter greetd tail in diagnose_block.
+  # SKIP keeps the older tail; seat-status stays on every non-zero exit.
+  if (( result )) && (( ! diagnosed )); then
     journalctl -b -u greetd --no-pager -n 70 || true
+  fi
+  if (( result )); then
     loginctl seat-status seat0 --no-pager || true
   fi
+  [[ -z "$state_err_file" ]] || rm -f "$state_err_file"
 }
 trap diagnose EXIT
 
@@ -36,7 +47,14 @@ greeter_uid="$(id -u greeter 2>/dev/null || true)"
 greeter_rt="${NIRI_GREETER_RUNTIME_ROOT:-/run/user/${greeter_uid:-none}}"
 user_rt="${NIRI_USER_RUNTIME_ROOT:-/run/user}"
 
-fail() { echo "RESULT niri-first-login FAIL ($1)"; exit 1; }
+fail() {
+  if (( ! diagnosed )); then
+    diagnosed=1
+    diagnose_block
+  fi
+  echo "RESULT niri-first-login FAIL ($1)"
+  exit 1
+}
 skip() { echo "RESULT niri-first-login SKIP ($1)"; exit "$SKIP_RC"; }
 
 # A screenshot from the VGA text console is not a compositor frame. grim's
@@ -164,6 +182,44 @@ setup_ipc() {
     XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland qs -c shani-setup ipc call setup "$@"
 }
 
+# Keep the rc and both streams of the exact command the wait loop uses.
+# `setup_ipc state | jq -e ...` used to reduce a refused call to "no match",
+# which read as a stuck wizard instead of a wrong IPC identity or a dead shell.
+diag_state() {
+  local out="" rc=0 page=""
+  [[ -n "$state_err_file" ]] || state_err_file="$(mktemp /tmp/niri-first-login-state.XXXXXX 2>/dev/null || true)"
+  if out="$(setup_ipc state 2>"${state_err_file:-/dev/null}")"; then rc=0; else rc=$?; fi
+  state_rc="$rc"
+  state_stdout="$(printf '%s\n' "$out" | head -n 3 || true)"
+  state_stderr="$(head -n 3 "${state_err_file:-/dev/null}" 2>/dev/null || true)"
+  page="$(printf '%s' "$out" | jq -r '.page // empty' 2>/dev/null | head -n 1 || true)"
+  [[ -n "$page" ]] && last_page="$page"
+  [[ "$page" == welcome ]]
+}
+
+# Only the FAIL path. RESULT stays the decisive verdict line; every observation
+# here is prefixed DIAG so no sentence can be mistaken for a gate verdict.
+diagnose_block() {
+  local socket out="" pids=""
+  echo "--- niri-first-login diagnostics (FAIL)"
+  pids="$(pgrep -af 'qs -c shani-setup' 2>/dev/null || true)"
+  printf 'DIAG setup-proc: %s\n' "${pids:-none}"
+  pids="$(pgrep -af '(^|/)niri( |$)' 2>/dev/null || true)"
+  printf 'DIAG niri-proc: %s\n' "${pids:-none}"
+  echo 'DIAG greetd-journal (tail):'
+  journalctl -b -u greetd --no-pager -n 20 2>&1 | sed 's/^/  /' || true
+  for socket in "$greeter_rt"/niri.wayland-*.sock; do
+    [[ -S "$socket" ]] || continue
+    out="$(timeout 8 "${greeter_cmd[@]}" env "NIRI_SOCKET=$socket" niri msg -j outputs 2>&1 || true)"
+    printf 'DIAG niri-outputs (%s): %s\n' "${socket##*/}" "${out:-no JSON}"
+  done
+  [[ -n "$state_rc" ]] || diag_state || true
+  printf 'DIAG state-rc: %s\n' "$state_rc"
+  printf 'DIAG state-stdout: %s\n' "${state_stdout:-none}"
+  printf 'DIAG state-stderr: %s\n' "${state_stderr:-none}"
+  printf 'DIAG last-page: %s\n' "${last_page:-none}"
+}
+
 capture_frame() {
   local file="$1" err=""
   rm -f "$file"
@@ -186,7 +242,7 @@ fi
 ready=0
 rm -f "$setup_frame"
 for ((attempt=0; attempt<90; attempt++)); do
-  if record_outputs && setup_ipc state | jq -e '.page == "welcome"' >/dev/null 2>&1; then
+  if record_outputs && diag_state; then
     ready=1
     break
   fi
