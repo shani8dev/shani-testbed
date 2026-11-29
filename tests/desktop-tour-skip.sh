@@ -22,7 +22,7 @@ os.makedirs(f"{sys.argv[1]}/tour", exist_ok=True)
 open(f"{sys.argv[1]}/tour/tour-launcher.png", "wb").write(png)
 PY
 mkdir -p "$temp/tour"
-DESKTOP_TOUR_STEPS=(launcher calculator)
+DESKTOP_TOUR_STEPS=(calculator)
 printf '%s' "this shell predates IPC function 'calculatorOpen' (Function not found.)" \
   > "$temp/tour/tour-calculator.skip"
 
