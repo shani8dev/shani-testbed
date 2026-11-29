@@ -64,6 +64,10 @@ ipc_call() {
 skipped=()
 skip_surface() { # <surface> <function>
   local reason="this shell predates IPC function '$2' (Function not found.)"
+  local marker="$1"
+  # The tour judge keys screenshots and .skip markers by tour step name.
+  [[ "$1" == osk && "$2" == oskPage ]] && marker=osk-emoji
+  printf '%s' "$reason" > "$shots/tour-$marker.skip"
   echo "RESULT niri-$1 SKIP ($reason)"
   skipped+=("$1: $reason")
 }

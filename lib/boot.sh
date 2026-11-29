@@ -260,7 +260,8 @@ _desktop_tour_judge() {
   done
   for s in "${DESKTOP_TOUR_STEPS[@]}"; do
     if [[ -e "$dir/tour-$s.skip" ]]; then
-      printf 'RESULT %-40s %s\n' "tour-$s" "SKIP (not available in this session: no screen shield in a headless root session)"
+      local reason; reason="$(<"$dir/tour-$s.skip")"
+      printf 'RESULT %-40s %s\n' "tour-$s" "SKIP (${reason:-not available in this session})"
       continue
     fi
     [[ -e "$dir/tour-$s.png" ]] || { printf 'RESULT %-40s %s\n' "tour-$s" "FAIL (step produced no screenshot)"; failed=1; }
