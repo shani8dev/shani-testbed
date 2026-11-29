@@ -525,6 +525,11 @@ set -euo pipefail
 display="$1" shots="$2" settle="$3" extra="$4" size="$5"
 user="shani-niri-test-${BASHPID}"
 systemctl stop greetd.service
+# /etc lives in the slot's persistent overlay, and BASHPID is stable across
+# boots: the gate's fresh:desktop then fresh:desktop-phone called useradd with
+# the SAME name and the second one died "user already exists" (2026-11-29).
+# Mirror _desktop_plasma's shanidesk cleanup on both sides of the probe.
+userdel -r "$user" >/dev/null 2>&1 || true
 useradd -m -s /bin/bash "$user"
 uid=$(id -u "$user")
 chown "$user:" "$shots"
@@ -554,6 +559,7 @@ if (( result )); then
   "${as_user[@]}" systemctl --user status niri.service shani-shell.service shani-chronoa-bridge.service --no-pager || true
   journalctl -b "_UID=$uid" -n 100 --no-pager || true
 fi
+userdel -r "$user" >/dev/null 2>&1 || true
 exit "$result"
 NIRI_EOF
   kill "$resize_pid" 2>/dev/null || true
