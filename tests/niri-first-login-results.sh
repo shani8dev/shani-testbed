@@ -150,6 +150,12 @@ case "$cmd" in
     if [[ -n "${STUB_QS_NEXT_FAIL:-}" && "$page" == account ]]; then
       echo "stub qs: next refused" >&2; exit 4
     fi
+    if [[ -n "${STUB_QS_OLD_FLOW:-}" && "$page" == account ]]; then
+      # shani-shell before 9e894a2 (2026-11-22): account Next starts apply
+      # directly, so page stays account and status becomes working.
+      printf '{"page":"account","status":"working","problem":""}' > "$state"
+      exit 0
+    fi
     case "$page" in
       welcome)  next=keyboard ;;
       keyboard) next=network ;;
@@ -252,8 +258,15 @@ has 'RESULT niri-first-setup PASS (Wayland PNG' \
 # a stuck wizard. The stub refuses only that call.
 STUB_QS_NEXT_FAIL=1 run_probe next-refused "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
 rc_is "$RC" 1 'a refused Next from account fails the gate'
-has 'setup did not reach the Chronoa page (next rc=4' \
+has 'setup did not advance past the account page (next rc=4' \
   && ok 'the Next rc and stderr are in the verdict' || no 'Next diagnostics' "$OUT"
+
+# An older but valid setup flow starts apply from account Next. The probe
+# must not demand a Chronoa page or send a second next into a running apply.
+STUB_QS_OLD_FLOW=1 run_probe old-flow "$GOOD" STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 0 'an older account Next that starts apply still passes the gate'
+has 'RESULT niri-first-login PASS' \
+  && ok 'the older apply-from-account flow is accepted' || no 'old flow' "$OUT"
 
 # 2. The failure this probe was written for: product fine, no wl_output.
 run_probe no-output "$GOOD" STUB_OUTPUTS='{}' STUB_GRIM_MODE=refuse
@@ -371,6 +384,16 @@ PROBE_OVERRIDE="$MUT_NO_JSON_FILTER" STUB_QS_WARN=1 run_probe mutant-warn "$GOOD
 rc_is "$RC" 1 'a probe that pipes WARN text into jq fails on a live output'
 has 'RESULT niri-first-login FAIL' \
   && ok 'the WARN-filter control names the product verdict' || no 'WARN-filter verdict' "$OUT"
+
+MUT_NO_OLD_FLOW="$T/mut-no-old-flow"
+sed 's/.page == "account" and .status == "working"/false/' "$probe" > "$MUT_NO_OLD_FLOW"
+grep -qF 'false' "$MUT_NO_OLD_FLOW" \
+  && ok 'old-flow mutant applied' || no 'old-flow mutant matched nothing' 'sed did not change the probe'
+PROBE_OVERRIDE="$MUT_NO_OLD_FLOW" STUB_QS_OLD_FLOW=1 run_probe mutant-old-flow "$GOOD" \
+  STUB_OUTPUTS="$VALID" STUB_GRIM_MODE=png STUB_USER_EXISTS=1
+rc_is "$RC" 1 'a probe that rejects the older flow fails the control'
+has 'setup did not advance past the account page' \
+  && ok 'the old-flow control names the account page' || no 'old-flow verdict' "$OUT"
 
 printf '\n%d ok, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))

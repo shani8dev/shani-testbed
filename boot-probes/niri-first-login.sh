@@ -294,9 +294,16 @@ ipc_json "$(setup_ipc state)" | jq -e '.problem == ""' >/dev/null || fail "setup
 : > "${state_err_file:-/dev/null}" 2>/dev/null || true
 if next_out="$(setup_ipc next 2>"${state_err_file:-/dev/null}")"; then next_rc=0; else next_rc=$?; fi
 next_state="$(ipc_json "$(setup_ipc state)" 2>/dev/null || true)"
-ipc_json "$(setup_ipc state)" | jq -e '.page == "chronoa"' >/dev/null \
-  || fail "setup did not reach the Chronoa page (next rc=${next_rc}, next stdout=${next_out:-none}, next stderr=$(head -n 2 "${state_err_file:-/dev/null}" 2>/dev/null | tr '\n' ' '), state=${next_state:-none})"
-setup_ipc next
+# Two valid setup flows exist in images this gate can boot. A shell built
+# before 2026-11-22 starts apply from account Next (page stays account, status
+# becomes working); newer shells defer apply to the Chronoa page's Start.
+if ipc_json "$next_state" | jq -e '.page == "chronoa"' >/dev/null; then
+  setup_ipc next                         # the Chronoa page's Start -> finish()
+elif ipc_json "$next_state" | jq -e '.page == "account" and .status == "working"' >/dev/null; then
+  :                                      # older wizard already started apply
+else
+  fail "setup did not advance past the account page (next rc=${next_rc}, next stdout=${next_out:-none}, next stderr=$(head -n 2 "${state_err_file:-/dev/null}" 2>/dev/null | tr '\n' ' '), state=${next_state:-none})"
+fi
 
 uid=""
 for ((attempt=0; attempt<90; attempt++)); do
