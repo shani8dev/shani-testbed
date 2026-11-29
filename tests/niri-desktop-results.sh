@@ -67,4 +67,108 @@ warned=$'WARN: Detected locale "C" with character encoding "ANSI_X3.4-1968", whi
   && { echo 'FAIL: the raw WARN still parses as JSON'; exit 1; } \
   || echo 'PASS: negative control - raw WARN is not JSON'
 
-echo 'PASS: missing, mis-sized, text-only and unresponsive desktop sessions fail'
+# Version compat: the 20261128 ISO ships the 20261031 shell, whose IPC has no
+# layoutSwitcher (gate run 46239320107). An unknown function must SKIP only
+# that surface; any other IPC failure must FAIL. Run the REAL probe with a
+# mode-aware qs stub — no hand-copied probe logic.
+VALID='{"winit":{"logical":{"width":390,"height":844}}}'
+OLD_STATE='{"displays":"winit","launcher":true,"settingsOpen":true}'
+SKIP_LAYOUT="RESULT niri-layout-switcher SKIP (this shell predates IPC function 'layoutSwitcher' (Function not found.))"
+cat >"$temp/bin/qs" <<'SH'
+#!/usr/bin/env bash
+cmd="${6:-}"   # qs -c shani ipc call shani <cmd> [values...]
+case "${QS_MODE:-}" in
+  old|fault|rcsame)
+    case "$cmd" in
+      state) printf '%s\n' "$QS_STATE" ;;
+      dismissAll|openLauncher|settings) : ;;
+      *)
+        if [[ "$QS_MODE" == old ]]; then
+          echo 'Function not found.'; exit 1
+        elif [[ "$QS_MODE" == rcsame ]]; then
+          echo 'qs: generic IPC error'; exit 1
+        fi
+        echo "qs: arbitrary IPC failure for $cmd"; exit 3 ;;
+    esac ;;
+  core-launch|core-state)
+    case "$cmd" in
+      state)
+        if [[ "$QS_MODE" == core-state ]]; then echo 'Function not found.'; exit 1; fi
+        if [[ "$QS_MODE" == core-launch ]]; then
+          printf '%s\n' '{"displays":"winit","launcher":false,"settingsOpen":true}'
+        else
+          printf '%s\n' "$QS_STATE"
+        fi ;;
+      openLauncher)
+        if [[ "$QS_MODE" == core-launch ]]; then echo 'Function not found.'; exit 1; fi ;;
+    esac ;;
+  *) printf '%s\n' '{"displays":"winit"}' ;;
+esac
+SH
+chmod +x "$temp/bin/qs"
+
+fails=0
+check() { if eval "$2"; then echo "PASS: $1"; else echo "FAIL: $1"; fails=$((fails + 1)); fi; }
+run_probe() { # <probe> <mode>
+  local probe="$1" mode="$2"
+  rm -f "$temp/shots"/*.png
+  QS_MODE="$mode" QS_STATE="$OLD_STATE" OUTPUTS="$VALID" FRAME=yes \
+    bash "$probe" "$temp/shots" 0 "" 390x844 >"$temp/probe.log" 2>&1 && RC=0 || RC=$?
+  OUT="$(cat "$temp/probe.log")"
+}
+has() { grep -qF -- "$1" <<<"$OUT"; }
+has_fail() { grep -qE 'RESULT niri-[^ ]+ FAIL' <<<"$OUT"; }
+skip_line() { # <surface> <function>
+  has "RESULT niri-$1 SKIP (this shell predates IPC function '$2' (Function not found.))"
+}
+arbitrary_fault_red() { # <probe> - a non-Function-not-found IPC error must not SKIP
+  run_probe "$1" fault
+  [[ $RC -ne 0 ]] && has 'RESULT niri-layout-switcher FAIL' && ! has "$SKIP_LAYOUT"
+}
+
+run_probe "$root/boot-probes/niri-desktop.sh" old
+check 'old shell: probe exits 0 with core surfaces intact' '[[ $RC -eq 0 ]]'
+check 'old shell: desktop, launcher and settings still PASS' \
+  'has "RESULT niri-desktop PASS" && has "RESULT niri-launcher PASS" && has "RESULT niri-settings PASS"'
+for pair in layout-switcher:layoutSwitcher calculator:calculatorOpen files:filesOpen \
+            osk:osk chronoa:openChronoa; do
+  surface="${pair%%:*}" fn="${pair#*:}"
+  check "old shell: $surface skipped with exact reason" "skip_line '$surface' '$fn'"
+done
+check 'old shell: summary names every skipped surface' \
+  "has 'SKIPPED surfaces:' && has 'layout-switcher' && has 'calculator' && has 'files' && has 'osk' && has 'chronoa'"
+check 'old shell: no surface FAIL' '! has_fail'
+
+run_probe "$root/boot-probes/niri-desktop.sh" core-launch
+check 'core strict: missing openLauncher FAILs, no SKIP' \
+  '[[ $RC -ne 0 ]] && has "RESULT niri-launcher FAIL" && ! has "RESULT niri-launcher SKIP" && ! has "SKIPPED surfaces:"'
+run_probe "$root/boot-probes/niri-desktop.sh" core-state
+check 'core strict: missing state FAILs, no SKIP' \
+  '[[ $RC -ne 0 ]] && has "RESULT niri-shell FAIL" && ! has "SKIPPED surfaces:"'
+
+check 'real fault: arbitrary IPC error FAILs, never SKIPs' \
+  "arbitrary_fault_red '$root/boot-probes/niri-desktop.sh'"
+run_probe "$root/boot-probes/niri-desktop.sh" rcsame
+check 'real fault: same rc without the literal still FAILs' \
+  '[[ $RC -ne 0 ]] && has "RESULT niri-layout-switcher FAIL" && ! has "$SKIP_LAYOUT"'
+
+# Mutant: treat any non-zero IPC rc as "unsupported". It must go red under the
+# arbitrary-fault control above; otherwise that control cannot discriminate.
+mutant="$temp/mutant.sh"
+awk '
+  /grep -qF .Function not found/ { print "  (( rc != 0 )) && return 2"; next }
+  { print }
+' "$root/boot-probes/niri-desktop.sh" >"$mutant"
+check 'mutant replaces only the literal detection' \
+  "grep -qF '(( rc != 0 )) && return 2' '$mutant' && ! grep -qF 'grep -qF .Function not found' '$mutant'"
+run_probe "$mutant" fault
+check 'mutant turns an arbitrary IPC failure into SKIP (control is live)' "has \"$SKIP_LAYOUT\""
+check 'mutant goes red under the arbitrary-fault control' "! arbitrary_fault_red '$mutant'"
+
+if (( fails == 0 )); then
+  echo 'PASS: missing, mis-sized, text-only and unresponsive desktop sessions fail'
+  echo 'PASS: version-compat SKIP scenarios and negative controls'
+else
+  echo "FAIL: $fails version-compat check(s) failed"
+  exit 1
+fi

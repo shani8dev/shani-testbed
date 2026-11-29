@@ -49,6 +49,47 @@ shell_ipc() { timeout 10 qs -c shani ipc call shani "$@"; }
 ipc_json() { awk '/^\{/{seen=1} seen{print}' <<<"$1"; }
 state_matches() { ipc_json "$(shell_ipc state 2>/dev/null)" | jq -e "$@" >/dev/null 2>&1; }
 
+# Quickshell reports an unknown IPC invokable as the literal line
+# "Function not found." (gate run 46239320107, ISO 20261128 on the 20261031
+# base image). Only that literal is a version gap: any other IPC failure is a
+# real fault and must FAIL. rc: 0 ok, 2 unsupported function, else failure.
+ipc_call() {
+  local out rc=0
+  out="$(shell_ipc "$@" 2>&1)" || rc=$?
+  [[ -z "$out" ]] || printf '%s\n' "$out"
+  if grep -qF 'Function not found.' <<<"$out"; then return 2; fi
+  return "$rc"
+}
+
+skipped=()
+skip_surface() { # <surface> <function>
+  local reason="this shell predates IPC function '$2' (Function not found.)"
+  echo "RESULT niri-$1 SKIP ($reason)"
+  skipped+=("$1: $reason")
+}
+
+# One command of an optional surface. rc 2 means a SKIP was already reported;
+# any other non-zero is a real fault and is reported as FAIL here.
+optional_ipc() {
+  local surface="$1" fn="$2"; shift 2
+  local rc=0
+  ipc_call "$fn" "$@" || rc=$?
+  if (( rc == 2 )); then
+    skip_surface "$surface" "$fn"
+  elif (( rc != 0 )); then
+    echo "RESULT niri-$surface FAIL (IPC call '$fn' failed, rc=$rc)" >&2
+  fi
+  return "$rc"
+}
+
+# A skipped surface must not stop the checks the older shell still supports.
+run_optional() {
+  local rc=0
+  "$@" || rc=$?
+  if (( rc == 2 )); then return 0; fi
+  return "$rc"
+}
+
 capture() {
   local file="$shots/tour-$1.png"
   [[ "$1" != desktop ]] || file="$shots/desktop.png"
@@ -62,11 +103,68 @@ capture() {
 }
 
 open_surface() {
-  local name="$1" state="$2"; shift 2
+  local name="$1" state="$2" rc=0; shift 2
   shell_ipc dismissAll
-  shell_ipc "$@"
+  shell_ipc "$@" || rc=$?
+  if (( rc != 0 )); then
+    echo "RESULT niri-$name FAIL (IPC call '$1' failed, rc=$rc)" >&2
+    return 1
+  fi
   wait_for "niri-$name" state_matches "$state"
   capture "$name"
+}
+
+# Optional surfaces use the same state assertions and screenshots, but an
+# unknown IPC function is a SKIP with an explicit reason instead of a timeout.
+optional_surface() {
+  local name="$1" state="$2"; shift 2
+  shell_ipc dismissAll
+  optional_ipc "$name" "$@" || return $?
+  wait_for "niri-$name" state_matches "$state"
+  capture "$name"
+}
+
+calculator_surface() {
+  shell_ipc dismissAll
+  optional_ipc calculator calculatorOpen '6*7' || return $?
+  optional_ipc calculator calculatorEquals || return $?
+  wait_for niri-calculator state_matches '.calculatorShown and (.calculatorDisplay | tostring) == "42"'
+  capture calculator
+}
+
+files_surface() {
+  local work rc=0
+  shell_ipc dismissAll
+  work="$(mktemp -d "${HOME}/.testbed-files.XXXXXX")"
+  optional_ipc files filesOpen "$work" || rc=$?
+  if (( rc != 0 )); then
+    if (( rc == 2 )); then rm -rf "$work"; fi
+    return "$rc"
+  fi
+  optional_ipc files filesMakeFolder 'Testbed folder' || rc=$?
+  (( rc == 0 )) || return "$rc"
+  wait_for niri-files-location state_matches --arg folder "$work" '.filesShown and .filesPath == $folder'
+  wait_for niri-files-folder test -d "$work/Testbed folder"
+  capture files
+  shell_ipc filesClose
+}
+
+osk_surface() {
+  shell_ipc dismissAll
+  optional_ipc osk osk || return $?
+  wait_for niri-osk state_matches '.osk == true and .oskHeight > 0'
+  optional_ipc osk oskPage emoji || return $?
+  wait_for niri-osk-emoji state_matches '.oskPage == "emoji" and .emojiGroups > 0'
+  capture osk-emoji
+  shell_ipc osk
+}
+
+chronoa_surface() {
+  shell_ipc dismissAll
+  optional_ipc chronoa openChronoa || return $?
+  wait_for niri-chronoa-bridge systemctl --user is-active --quiet shani-chronoa-bridge.service
+  wait_for niri-chronoa state_matches '.chronoaOpen == true and (.chronoa // "offline") != "offline"'
+  capture chronoa
 }
 
 wait_for niri-output has_output
@@ -78,30 +176,13 @@ shell_ipc dismissAll
 capture desktop
 open_surface launcher '.launcher == true' openLauncher
 open_surface settings '.settingsOpen == true' settings
-open_surface layout-switcher '.layoutSwitcher == true' layoutSwitcher
+run_optional optional_surface layout-switcher '.layoutSwitcher == true' layoutSwitcher
+run_optional calculator_surface
+run_optional files_surface
+run_optional osk_surface
+run_optional chronoa_surface
 
 shell_ipc dismissAll
-shell_ipc calculatorOpen '6*7'
-shell_ipc calculatorEquals
-wait_for niri-calculator state_matches '.calculatorShown and (.calculatorDisplay | tostring) == "42"'
-capture calculator
-
-shell_ipc dismissAll
-work="$(mktemp -d "${HOME}/.testbed-files.XXXXXX")"
-shell_ipc filesOpen "$work"
-wait_for niri-files-location state_matches --arg folder "$work" '.filesShown and .filesPath == $folder'
-shell_ipc filesMakeFolder 'Testbed folder'
-wait_for niri-files-folder test -d "$work/Testbed folder"
-capture files
-shell_ipc filesClose
-
-shell_ipc osk
-wait_for niri-osk state_matches '.osk == true and .oskHeight > 0'
-shell_ipc oskPage emoji
-wait_for niri-osk-emoji state_matches '.oskPage == "emoji" and .emojiGroups > 0'
-capture osk-emoji
-shell_ipc osk
-
-wait_for niri-chronoa-bridge systemctl --user is-active --quiet shani-chronoa-bridge.service
-open_surface chronoa '.chronoaOpen == true and (.chronoa // "offline") != "offline"' openChronoa
-shell_ipc dismissAll
+if (( ${#skipped[@]} )); then
+  echo "SKIPPED surfaces: ${skipped[*]}"
+fi
