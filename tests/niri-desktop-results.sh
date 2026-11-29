@@ -78,15 +78,18 @@ cat >"$temp/bin/qs" <<'SH'
 #!/usr/bin/env bash
 cmd="${6:-}"   # qs -c shani ipc call shani <cmd> [values...]
 case "${QS_MODE:-}" in
-  old|old-osk|fault|rcsame)
+  old|old-osk|osk-timeout|fault|rcsame)
     case "$cmd" in
       state) printf '%s\n' "$QS_STATE" ;;
       dismissAll|openLauncher|settings) : ;;
       osk)
-        if [[ "$QS_MODE" == old-osk ]]; then exit 0; fi
+        if [[ "$QS_MODE" == old-osk || "$QS_MODE" == osk-timeout ]]; then exit 0; fi
+        echo 'Function not found.'; exit 1 ;;
+      oskPage)
+        if [[ "$QS_MODE" == osk-timeout ]]; then exit 0; fi
         echo 'Function not found.'; exit 1 ;;
       *)
-        if [[ "$QS_MODE" == old || "$QS_MODE" == old-osk ]]; then
+        if [[ "$QS_MODE" == old || "$QS_MODE" == old-osk || "$QS_MODE" == osk-timeout ]]; then
           echo 'Function not found.'; exit 1
         elif [[ "$QS_MODE" == rcsame ]]; then
           echo 'qs: generic IPC error'; exit 1
@@ -145,6 +148,10 @@ check 'old shell: no surface FAIL' '! has_fail'
 run_probe "$root/boot-probes/niri-desktop.sh" old-osk
 check 'older keyboard without emoji IPC skips the emoji check' \
   '[[ $RC -eq 0 ]] && skip_line osk oskPage && ! has_fail'
+
+run_probe "$root/boot-probes/niri-desktop.sh" osk-timeout
+check 'a keyboard that supports emoji but never appears fails the probe' \
+  '[[ $RC -ne 0 ]] && has "RESULT niri-osk FAIL (timed out)" && ! has "RESULT niri-osk-emoji PASS"'
 
 run_probe "$root/boot-probes/niri-desktop.sh" core-launch
 check 'core strict: missing openLauncher FAILs, no SKIP' \

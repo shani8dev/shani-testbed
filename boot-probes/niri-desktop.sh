@@ -114,7 +114,7 @@ open_surface() {
     echo "RESULT niri-$name FAIL (IPC call '$1' failed, rc=$rc)" >&2
     return 1
   fi
-  wait_for "niri-$name" state_matches "$state"
+  wait_for "niri-$name" state_matches "$state" || return 1
   capture "$name"
 }
 
@@ -124,7 +124,7 @@ optional_surface() {
   local name="$1" state="$2"; shift 2
   shell_ipc dismissAll
   optional_ipc "$name" "$@" || return $?
-  wait_for "niri-$name" state_matches "$state"
+  wait_for "niri-$name" state_matches "$state" || return 1
   capture "$name"
 }
 
@@ -132,7 +132,7 @@ calculator_surface() {
   shell_ipc dismissAll
   optional_ipc calculator calculatorOpen '6*7' || return $?
   optional_ipc calculator calculatorEquals || return $?
-  wait_for niri-calculator state_matches '.calculatorShown and (.calculatorDisplay | tostring) == "42"'
+  wait_for niri-calculator state_matches '.calculatorShown and (.calculatorDisplay | tostring) == "42"' || return 1
   capture calculator
 }
 
@@ -147,9 +147,9 @@ files_surface() {
   fi
   optional_ipc files filesMakeFolder 'Testbed folder' || rc=$?
   (( rc == 0 )) || return "$rc"
-  wait_for niri-files-location state_matches --arg folder "$work" '.filesShown and .filesPath == $folder'
-  wait_for niri-files-folder test -d "$work/Testbed folder"
-  capture files
+  wait_for niri-files-location state_matches --arg folder "$work" '.filesShown and .filesPath == $folder' || return 1
+  wait_for niri-files-folder test -d "$work/Testbed folder" || return 1
+  capture files || return 1
   shell_ipc filesClose
 }
 
@@ -163,17 +163,17 @@ osk_surface() {
     shell_ipc osk || return 1
     return "$rc"
   fi
-  wait_for niri-osk state_matches '.osk == true and .oskHeight > 0'
-  wait_for niri-osk-emoji state_matches '.oskPage == "emoji" and .emojiGroups > 0'
-  capture osk-emoji
+  wait_for niri-osk state_matches '.osk == true and .oskHeight > 0' || return 1
+  wait_for niri-osk-emoji state_matches '.oskPage == "emoji" and .emojiGroups > 0' || return 1
+  capture osk-emoji || return 1
   shell_ipc osk
 }
 
 chronoa_surface() {
   shell_ipc dismissAll
   optional_ipc chronoa openChronoa || return $?
-  wait_for niri-chronoa-bridge systemctl --user is-active --quiet shani-chronoa-bridge.service
-  wait_for niri-chronoa state_matches '.chronoaOpen == true and (.chronoa // "offline") != "offline"'
+  wait_for niri-chronoa-bridge systemctl --user is-active --quiet shani-chronoa-bridge.service || return 1
+  wait_for niri-chronoa state_matches '.chronoaOpen == true and (.chronoa // "offline") != "offline"' || return 1
   capture chronoa
 }
 
