@@ -154,10 +154,16 @@ files_surface() {
 }
 
 osk_surface() {
+  local rc=0
   shell_ipc dismissAll
   optional_ipc osk osk || return $?
+  # Older shells can open the keyboard without exposing emoji or its height.
+  optional_ipc osk oskPage emoji || rc=$?
+  if (( rc != 0 )); then
+    shell_ipc osk || return 1
+    return "$rc"
+  fi
   wait_for niri-osk state_matches '.osk == true and .oskHeight > 0'
-  optional_ipc osk oskPage emoji || return $?
   wait_for niri-osk-emoji state_matches '.oskPage == "emoji" and .emojiGroups > 0'
   capture osk-emoji
   shell_ipc osk
