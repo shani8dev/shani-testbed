@@ -10,7 +10,9 @@
 #           which creates it through pkexec first-account.py (polkit grants
 #           exactly that to the greeter user)
 #   GNOME   GDM runs gnome-initial-setup when no account exists, unless
-#           /etc/gdm/custom.conf says InitialSetupEnable=false
+#           /etc/gdm/custom.conf says InitialSetupEnable=false. GDM 49+ gets
+#           that session's user from systemd-userdb at boot; there is no
+#           gnome-initial-setup passwd entry to look for.
 #   Plasma  plasma-setup.service, before plasmalogin
 #
 # Each check is on the image as installed: the display manager that
@@ -23,9 +25,12 @@
 set -u
 res() { printf 'RESULT %-40s %s\n' "$1" "$2"; }
 has() { [ -e "$1" ]; }
+# tests/first-boot-results.sh points this at a fixture tree so the GDM
+# verdicts can be driven red on the host; on a slot it is empty.
+root="${FIRST_BOOT_TEST_ROOT:-}"
 
 # the desktop this image is: what its display manager is
-dm=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)
+dm=$(readlink -f "${root}/etc/systemd/system/display-manager.service" 2>/dev/null)
 dm=${dm##*/}
 if [ -z "$dm" ]; then
     if systemctl get-default 2>/dev/null | grep -q graphical; then
@@ -126,24 +131,47 @@ PY
     ;;
 gdm.service)
     gis=""
-    for p in /usr/lib/gnome-initial-setup /usr/libexec/gnome-initial-setup; do has "$p" && gis=$p; done
+    for p in "${root}/usr/lib/gnome-initial-setup" "${root}/usr/libexec/gnome-initial-setup"; do has "$p" && gis=$p; done
     if [ -n "$gis" ]; then res first-boot-setup-present "PASS ($gis)"
     else res first-boot-setup-present "FAIL (gnome-initial-setup is not installed: GDM shows a login screen with no account to log in to)"; fi
-    if grep -Eiqs '^[[:space:]]*InitialSetupEnable[[:space:]]*=[[:space:]]*false' /etc/gdm/custom.conf; then
+    # GDM picks the setup session from its greeter session directory. A setup
+    # binary with no session file is just as invisible to GDM as no binary.
+    sess="${root}/usr/share/gdm/greeter/wayland-sessions/gnome-initial-setup.desktop"
+    if has "$sess"; then
+        sexe=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$sess" | head -1)
+        sexe_path="$sexe"
+        case "$sexe" in /*) ;; *) sexe_path="${root}/usr/bin/$sexe" ;; esac
+        if [ -n "$sexe" ] && has "$sexe_path"; then
+            res first-boot-setup-session "PASS ($sess runs $sexe)"
+        else
+            res first-boot-setup-session "FAIL ($sess has no runnable Exec (${sexe:-none}))"
+        fi
+    else
+        res first-boot-setup-session "FAIL ($sess missing: GDM cannot enumerate the setup session)"
+    fi
+    if grep -Eiqs '^[[:space:]]*InitialSetupEnable[[:space:]]*=[[:space:]]*false' "${root}/etc/gdm/custom.conf"; then
         res first-boot-setup-enabled "FAIL (/etc/gdm/custom.conf disables InitialSetupEnable)"
     else
         res first-boot-setup-enabled "PASS (GDM's initial setup is not disabled)"
     fi
-    if grep -Eqs '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*[Tt]rue' /etc/gdm/custom.conf \
-       && ! getent passwd "$(sed -n 's/^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*//p' /etc/gdm/custom.conf)" >/dev/null; then
+    if grep -Eqs '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*[Tt]rue' "${root}/etc/gdm/custom.conf" \
+       && ! getent passwd "$(sed -n 's/^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*//p' "${root}/etc/gdm/custom.conf")" >/dev/null; then
         res first-boot-no-stale-autologin "FAIL (GDM autologs into an account that does not exist - the live ISO's setting leaked)"
     else
         res first-boot-no-stale-autologin "PASS"
     fi
+    # A static gnome-initial-setup account was GDM's pre-userdb mechanism.
+    # GDM 49+ allocates the greeter and setup user at boot through
+    # systemd-userdb, so Arch's image has no such passwd entry even though the
+    # setup session runs (proved by the ISO's first-screen boot). Only an old
+    # GDM without that path needs the preallocated account.
+    gdm_ver=$(gdm --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
     if getent passwd gnome-initial-setup >/dev/null; then
-        res first-boot-setup-user "PASS (gnome-initial-setup's system user exists)"
+        res first-boot-setup-user "PASS (a static gnome-initial-setup account exists)"
+    elif [ -n "$gdm_ver" ] && [ "$gdm_ver" -ge 49 ]; then
+        res first-boot-setup-user "PASS (GDM $gdm_ver allocates the setup user at boot: no static account needed)"
     else
-        res first-boot-setup-user "FAIL (no gnome-initial-setup user: GDM cannot start the setup session)"
+        res first-boot-setup-user "FAIL (no gnome-initial-setup user and no GDM dynamic-user support (${gdm_ver:-version unreadable}): GDM cannot start the setup session)"
     fi
     ;;
 plasmalogin.service|sddm.service)

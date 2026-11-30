@@ -78,6 +78,7 @@ tests/chronoa-singing-results.sh  # proves slot-tests/chronoa-singing.sh's style
 tests/sysctl-hardening-results.sh  # proves slot-tests/sysctl-hardening.sh's comparisons can go red (host, no docker)
 tests/pad-pointer-verify-results.sh  # proves boot-probes/pad-pointer-verify.sh can go red (host, no docker)
 tests/niri-first-login-results.sh # proves the Niri first-login probe can FAIL, SKIP and refuse console-text frames (host, no docker)
+tests/first-boot-results.sh  # proves the GDM first-boot verdicts can FAIL on a fixture image (host, no docker)
 tests/visual-progress-results.sh   # proves lib/visual_progress.py's framebuffer verdict goes both ways (host, no docker)
 ```
 
@@ -248,6 +249,21 @@ containers first.
   live output are FAILs, not SKIPs. `tests/niri-first-login-results.sh` and
   `tests/gate-flow.sh` hold both sides; a console-text or truncated PNG is
   never a UI frame.
+- **GDM's first-boot user is dynamic, not a passwd entry (2026-11-30).**
+  Promotion run 46324950954 failed `iso:slot-tests` on
+  `first-boot-setup-user`: the check demanded a static `gnome-initial-setup`
+  account, which Arch's gdm has never shipped. The SAME run's
+  `iso:first-screen` step proved the setup session was actually running
+  (`gnome-session --session gnome-initial-setup`, `/usr/lib/gnome-initial-setup`)
+  and the first screen had content. GDM 49+ allocates the greeter/setup user at
+  boot through systemd-userdb, so `getent passwd` in a slot says nothing about
+  it; only GDM older than 49 needs the preallocated account. The check now
+  PASSes with either mechanism and FAILs when neither is available, and adds
+  a real `first-boot-setup-session` assertion (the session file and its Exec
+  must exist). `tests/first-boot-results.sh` drives every GDM verdict red on a
+  fixture tree, including old GDM without an account, an unreadable GDM
+  version, and a missing setup session. **A missing static account is not a
+  broken first boot when the runtime obtains its own identity.**
 - **A `qs ipc call` caller must share the running shell's display tag — not
   just its runtime dir (2026-11-29).** Run 46211466287 failed
   `iso:first-login` with "setup never reported the welcome page on a live
