@@ -156,6 +156,11 @@ cmd_gate() {
     warn "gate: no usable iso-latest.txt for '${profile}' ('${iso_date}') - skipping the ISO phase"
     skip+=",iso,"; iso_date=""
   fi
+  local -a desktop_integration=()
+  case "$profile" in
+    niri|gnome|plasma) desktop_integration+=(chronoa-integration) ;;
+  esac
+
   local want_desktop=1
   [[ "$skip" == *,desktop,* ]] && want_desktop=0
 
@@ -275,7 +280,7 @@ cmd_gate() {
       && _gate_first_screen \
       && _gate_record_iso_version \
       && _gate_identity_step iso:identity "$iso_img_date" \
-      && _gate_checks iso first-boot boot-health fresh-user launchers disk-layout \
+      && _gate_checks iso first-boot boot-health fresh-user launchers disk-layout "${desktop_integration[@]}" \
       && _gate_step iso:first-update _gate_deploy --channel=stable --no-force \
       && _gate_identity_step iso:identity-after-update "$after_first" || true
     if _gate_phase_ok && [[ "$after_first" != "$iso_img_date" ]]; then
@@ -315,7 +320,7 @@ cmd_gate() {
       if [[ "$cand_date" > "$before" ]]; then
         _gate_step fresh:deploy _gate_deploy --channel=latest --no-force \
           && _gate_identity_step fresh:identity "$cand_date" \
-          && _gate_checks fresh boot-health fresh-user launchers disk-layout apparmor deploy-status pam-wiring \
+          && _gate_checks fresh boot-health fresh-user launchers disk-layout apparmor deploy-status pam-wiring "${desktop_integration[@]}" \
           && _gate_step fresh:firmware-boot-updated _gate_fw_boot "$GATE_SLOT" \
           && _gate_step fresh:rollback cmd_rollback \
           && _gate_identity_step fresh:identity-rolledback "$before" \
@@ -324,7 +329,7 @@ cmd_gate() {
       else
         log "gate: this install already runs ${before}; checking the installed candidate"
         _gate_identity_step fresh:identity "$cand_date" \
-          && _gate_checks fresh boot-health fresh-user launchers disk-layout apparmor deploy-status pam-wiring || true
+          && _gate_checks fresh boot-health fresh-user launchers disk-layout apparmor deploy-status pam-wiring "${desktop_integration[@]}" || true
       fi
     fi
     _gate_phase_ok && fresh_ok=1
