@@ -5,3 +5,5 @@ __pycache__/
 # symlinked in from the sibling caches (this repo's own caches/ is 1.2M of
 # that). Local build input, never source.
 cache/
+.codegraph/
+graphify-out/
