@@ -313,6 +313,9 @@ containers first.
   Plasma stack, so anything else that runs `pacman -S` in a container should
   mount one too — a from-scratch Plasma install dropped from ~2G of downloads
   to 681 MiB with them mounted. See the parent `AGENTS.md` for the full list.
+  Verify on a new machine: on the 2026-11-18 ShaniOS host only `openssh` is
+  in the sibling caches — `qemu-base`, `edk2-ovmf` and `swtpm` are not, so
+  the first `vmspawn` there downloads all three.
 - ✅ **Always**: verify by running the real command; keep every existing
   `build.sh test <cmd>` interface (commands, flags, env vars, paths) working,
   since other repos' AGENTS.md files and CI call them.
@@ -1344,3 +1347,100 @@ assistant built on the same services: the plan is `../shani-shell/docs/SHARED-AR
 repo's part is `docs/SHARED-PLAN.md`. Read both before changing a backend, a
 CLI, a device engine or a settings page, and do as much of this repo's part
 as your task allows.
+### The by-label links ARE the host's own disk on a ShaniOS host (2026-11-18; fixed)
+
+The harness was built on an Ubuntu dev box, where `/dev/disk/by-label/shani_boot`
+and `shani_root` did not exist and `cmd_disk` created them by hand — so the
+unconditional `ln -sf` in `_ensure_install_by_label_symlinks` and clean's
+unconditional `rm -f` were harmless. **On a host that runs ShaniOS itself
+(e.g. the 2026-11-18 machine), those links are udev's for the host's own ESP
+and LUKS root — the same labels the test image carries**, and
+`run_in_container.sh` mounts `/dev` read-write, so even container runs
+repointed the host's real labels and left them dangling at `clean`.
+
+Worse: `_ensure_install_by_label_symlinks` trusted the bare existence of
+`/dev/mapper/shani_root` and pointed `shani_root` at it — on a ShaniOS host
+that mapper is the HOST's real root, so every slot command would have
+operated on the running machine's `@blue`/`@green`, and a native `rollback`
+would have rolled the host back. `_labels_are_ours` (the verify path) had the
+cryptsetup-on-our-partition check; the write path did not.
+
+Now: `_mapper_is_ours` gates the mapper link on it actually sitting on this
+test image's partition; `_assert_labels_repointable` refuses to repoint links
+that resolve to a real (non-loop) device — `SHANIOS_TEST_ALLOW_HOST_LABELS=1`
+is the escape for a dedicated test machine; `clean` removes only ours
+(loop-backed or dangling). `_ensure_luks_open` dies when an encrypted test
+disk needs the mapper name the host already uses. Self-test:
+`tests/host-label-guard.sh` (10 checks, no root) — live-asserts the guard
+fires on a host whose real links are present, and two mutations (guard call
+removed, detection always-false) both go red. On the 2026-11-18 ShaniOS host
+the guard fires against the real `/dev/disk/by-label` immediately — **disk
+commands on that machine now refuse by design**; host-only commands
+(`qemu`, `iso`, `watch`, `status`) and the `tests/` self-tests are unaffected.
+
+**Container runs on the same machine (2026-11-18):** the harness's own
+assumption is that a fresh container starts with an empty
+`/dev/disk/by-label` — true on the Ubuntu dev box, false wherever `/dev` is
+bind-mounted from a ShaniOS host. Two layers now:
+
+- `run_in_container.sh` binds an empty, invoker-owned temp dir over
+  `/dev/disk/by-label` inside the container (created per invocation, removed
+  at EXIT), so the harness creates its own links and the host's are never
+  touched — under rootless podman (which the docker shim here is: container
+  root is mapped, the host's links show as nobody-owned, `losetup` cannot
+  attach loop devices at all) and under rootful docker/podman alike.
+  Verified: `build.sh test status` inside the container reports
+  `shani_root: none / shani_boot: none` and the host's links are unchanged.
+- The `_assert_labels_repointable` guard in `lib/disk.sh` remains as the
+  second layer for every other path (native runs, rootful runtimes without
+  the overlay).
+
+**Rootless podman cannot run the disk-touching flow at all** (measured:
+`losetup --find --show` → `Permission denied`; the lock file in the
+root-owned `test-env/disk` also fails to create). Rootful (e.g.
+`sudo ./run_in_container.sh ...`) is required: real root can attach loops,
+and `test-env/disk` stays root-owned.
+
+**The working invocation on the 2026-11-18 ShaniOS host is pkexec + rootful
+podman** (the docker shim here is rootless podman, which cannot attach loop
+devices): `pkexec env SHANIOS_NO_PULL=1 ./run_in_container.sh build.sh test
+<cmd>`. Verified end to end: `enter blue cat /etc/shani-version` →
+`20260518` — lock, loop attach, btrfs mount, overlay mount, nspawn entry.
+Note the slot is a stale local build (Sept bootstrap); upgrade tests against
+it should use `--from-r2` per the `bootstrap -d latest` rule below.
+
+**Two fixes that run surfaced, both real:**
+
+- **A stale `trusted.overlay.origin` on the overlay upper's root ESTALEs the
+  next mount** (2026-11-18; fixed). The Sept 21 upper carried an origin from
+  a lower that has since changed (the loop re-attached; @blue may have been
+  re-created by a deploy). The mount died with `fsconfig() failed: Stale
+  file handle` and dmesg said `failed to verify upper root origin`. A fresh
+  image + fresh dirs mounts fine, so it read as flaky when it was state.
+  `_overlay_clear_stale_origin` (lib/nspawn.sh) now drops the origin xattr
+  from both overlay uppers before mounting; the upper's files are kept.
+- **On a ShaniOS host, host udevd gives the test loops the by-label links
+  while they are attached** (2026-11-18; accepted, user's call). Loop
+  devices are kernel-global and the test image's filesystems genuinely carry
+  `shani_boot`/`shani_root`, so the host's udev moves
+  `/dev/disk/by-label/{shani_boot,shani_root}` to the test loops during any
+  disk-touching run — and this host's fstab mounts `/`, `/home`, `/data` by
+  `LABEL=shani_root`. While the loops are attached, a systemd re-trigger of
+  those units would try to mount the test image's subvolumes over the host's
+  real mounts. `clean` detaches the loops and udev restores the host's links
+  (verified: back to `sda1`/`dm-0`, `/data` and `/home` intact, the host's
+  LUKS mapper untouched). The standard permanent fix — a udev rule giving
+  loops `link_priority=-100` for those labels — was **declined by the user**
+  for now; the exposure window is exactly the duration of a disk-touching
+  run, and until the rule exists this host has no safe idle-with-loops
+  state.
+
+**`clean`'s LUKS-mapper close was also unguarded** (2026-11-18; fixed).
+`_close_stale_shani_root_mapper` closed `shani_root` by name — the name
+install.sh uses, and the name of the HOST's own root mapper on a ShaniOS
+host. It survived only because the host's mapper is always in use and
+`|| true` swallowed the failure. It now closes only a mapper whose
+`cryptsetup status` shows it sitting on a test loop partition. Both guards
+are covered by `tests/host-label-guard.sh` (13 checks; the sda-backed
+"close skipped" check and the no-misleading-log check go red when the guard
+is removed).

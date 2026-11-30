@@ -94,6 +94,7 @@ _enter_prep() {
   rm -rf "$NSPAWN_WORK/work"
   mkdir -p "$NSPAWN_WORK/upper" "$NSPAWN_WORK/work" "$NSPAWN_WORK/merged"
   _revert_local_src_overlay
+  _overlay_clear_stale_origin "${NSPAWN_WORK}/upper"
   mount -t overlay overlay -o "lowerdir=${SLOT_DIR},upperdir=${NSPAWN_WORK}/upper,workdir=${NSPAWN_WORK}/work" "$NSPAWN_WORK/merged"
   [[ -n "${SHANIOS_TEST_LOCAL_PKGS:-}" ]] && _overlay_local_pkgs "$slot" "$SHANIOS_TEST_LOCAL_PKGS"
   [[ -n "${SHANIOS_TEST_REPO_PKGS:-}" ]] && _overlay_repo_pkgs "$slot" "$SHANIOS_TEST_REPO_PKGS"
@@ -105,6 +106,22 @@ _enter_prep() {
   [[ -n "${SHANIOS_TEST_CHRONOA_SRC:-}" ]] && _overlay_chronoa_src "$slot" "$SHANIOS_TEST_CHRONOA_SRC"
   _mount_etc_overlay
   return 0
+}
+
+# _overlay_clear_stale_origin — an upper root may carry a trusted.overlay.origin
+# xattr from a PREVIOUS session whose lower has since changed (a deploy
+# re-creates @blue; the loop device re-attaches). overlayfs then refuses the
+# new mount with "Stale file handle" (dmesg: "failed to verify upper root
+# origin"). Nothing meaningful is lost by clearing it: the lineage belongs to
+# the old lower, the upper's files stay.
+_overlay_clear_stale_origin() {
+  python3 - "$1" <<'PY' 2>/dev/null || true
+import os, sys
+try:
+    os.removexattr(sys.argv[1], "trusted.overlay.origin")
+except OSError:
+    pass
+PY
 }
 
 # _mount_etc_overlay — what the dracut 99shanios pre-pivot hook
@@ -124,6 +141,7 @@ _mount_etc_overlay() {
   rm -f "$u"/shani-test-*.service "$u"/data.mount "$u"/*.wants/shani-test-*.service "$u"/*.wants/data.mount 2>/dev/null
   [[ -d "${MNT}/@data" ]] || { warn "no @data subvolume - /etc stays a plain directory (not like a real boot)"; return 0; }
   mkdir -p "$up" "$wk"
+  _overlay_clear_stale_origin "$up"
   mountpoint -q "$etc" && return 0
   mount -t overlay overlay -o "rw,lowerdir=${etc},upperdir=${up},workdir=${wk},index=off,metacopy=off,redirect_dir=follow,xino=off" "$etc" \
     || warn "/etc overlay (as dracut's shanios-overlay-etc does) failed - /etc stays a plain directory"

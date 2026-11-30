@@ -51,7 +51,13 @@ _loops_for_image() {
 # was already "detached". One shared helper instead of duplicating the
 # same 3 lines in both places.
 _close_stale_shani_root_mapper() {
+  # Close a mapping the harness opened (mapper name "shani_root", the name
+  # install.sh uses) — ONLY when it actually sits on a test disk's loop
+  # partition. On a ShaniOS host the name belongs to the host's OWN root
+  # mapper, which must never be closed: it is always in use, so the close
+  # fails and `|| true` swallows it today — silence is not safety.
   [[ -e /dev/mapper/shani_root ]] || return 0
+  cryptsetup status shani_root 2>/dev/null | grep -q "device:.*loop" || return 0
   log "Closing stale LUKS mapper shani_root"
   cryptsetup close shani_root 2>/dev/null || true
 }
@@ -260,7 +266,7 @@ cmd_clean() {
     _detach_all_loops "$img"
   done
 
-  rm -f /dev/disk/by-label/shani_root /dev/disk/by-label/shani_boot
+  _remove_test_by_label_links /dev/disk/by-label
   rm -f "${DATA_DIR}/.root_loop" "${DATA_DIR}/.esp_loop" "${DATA_DIR}/.install_loop"
 
   if (( any )); then
@@ -306,9 +312,66 @@ _make_loop_partition_compat() {
 # mount fails ("Couldn't read current-slot marker"). Open it as install.sh
 # does - mapper "shani_root" - with the test passphrase (the one iso-install
 # typed at boot, else SHANIOS_TEST_LUKS_PIN).
+# The mapper name "shani_root" is shared with the host's own LUKS root on a
+# ShaniOS host, so its bare existence proves nothing — only trust it for the
+# by-label link when it actually sits on this test image's partition.
+_mapper_is_ours() {
+  [[ -e /dev/mapper/shani_root ]] || return 1
+  cryptsetup status shani_root 2>/dev/null | grep -q "device:.*${1##*/}p2"
+}
+
+# True when an existing shani_* by-label link points at this machine's OWN
+# disk rather than a loop-backed test image. On a host that runs ShaniOS the
+# links are udev's for the host's ESP and LUKS root; repointing them at the
+# test image (the old unconditional ln -sf) breaks the host's label-based
+# mounts, and clean's rm -f left them dangling. The old Ubuntu dev box had no
+# such links, so this never fired there.
+_by_label_link_is_host_disk() {
+  local link="$1" target
+  [[ -L "$link" ]] || return 1
+  target="$(readlink -f "$link")"
+  # dangling = an already-detached loop of ours (host udevd never leaves a
+  # link to a real device dangling)
+  [[ -n "$target" && -e "$target" ]] || return 1
+  case "$target" in /dev/loop*) return 1 ;; esac
+  [[ "$target" == /dev/mapper/shani_root ]] || return 0
+  ! cryptsetup status shani_root 2>/dev/null | grep -q "device:.*loop"
+}
+
+# Refuse to repoint the labels when they belong to this machine's own disk.
+# SHANIOS_TEST_ALLOW_HOST_LABELS=1 is the escape for a dedicated test machine.
+_assert_labels_repointable() {
+  local dir="$1" f
+  [[ "${SHANIOS_TEST_ALLOW_HOST_LABELS:-}" == 1 ]] && return 0
+  for f in shani_boot shani_root; do
+    if _by_label_link_is_host_disk "$dir/$f"; then
+      die "/dev/disk/by-label/$f -> $(readlink -f "$dir/$f") is this machine's own disk (this host runs ShaniOS, so the test image's labels collide with the host's). Repointing them breaks the host's label-based mounts; run disk commands on a non-ShaniOS host, or set SHANIOS_TEST_ALLOW_HOST_LABELS=1 on a dedicated test machine."
+    fi
+  done
+}
+
+# Drop only the by-label links this harness created (loop-backed, or dangling
+# after the detach). On a ShaniOS host the links are the machine's own
+# ESP/root and must survive clean.
+_remove_test_by_label_links() {
+  local dir="$1" link
+  for link in "$dir/shani_root" "$dir/shani_boot"; do
+    [[ -L "$link" ]] || continue
+    if _by_label_link_is_host_disk "$link"; then
+      log "Keeping $link (this machine's own disk)"
+    else
+      rm -f "$link"
+    fi
+  done
+}
+
 _ensure_luks_open() {
   local loop="$1" pin pinfile="${DATA_DIR}/${ISOVM_DIR_NAME:-isovm}/luks-pin"
-  [[ -e /dev/mapper/shani_root ]] && return 0
+  if [[ -e /dev/mapper/shani_root ]]; then
+    _mapper_is_ours "$loop" && return 0
+    cryptsetup isLuks "${loop}p2" 2>/dev/null || return 0
+    die "/dev/mapper/shani_root already exists and is NOT this test disk's mapping (this host runs ShaniOS) — an encrypted test install cannot open the mapper here; run it on a non-ShaniOS host"
+  fi
   cryptsetup isLuks "${loop}p2" 2>/dev/null || return 0
   if [[ -f "$pinfile" ]]; then pin=$(cat "$pinfile"); else pin="${SHANIOS_TEST_LUKS_PIN:-shanios-test-passphrase}"; fi
   printf '%s' "$pin" | cryptsetup open --key-file=- "${loop}p2" shani_root >&2 \
@@ -319,8 +382,9 @@ _ensure_luks_open() {
 _ensure_install_by_label_symlinks() {
   local loop="$1"
   mkdir -p /dev/disk/by-label
+  _assert_labels_repointable /dev/disk/by-label
   ln -sf "${loop}p1" /dev/disk/by-label/shani_boot
-  if [[ -e /dev/mapper/shani_root ]]; then
+  if _mapper_is_ours "$loop"; then
     ln -sf /dev/mapper/shani_root /dev/disk/by-label/shani_root
   else
     ln -sf "${loop}p2" /dev/disk/by-label/shani_root
