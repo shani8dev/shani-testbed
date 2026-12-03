@@ -1288,6 +1288,23 @@ place. `click()` therefore re-measures and waits for the scroll position to
 hold still first - the `smooth-scroll` fixture fails the check without that
 and passes with it.
 
+## The boot splash: `splash`
+
+`splash` renders shani-splash's theme (`../shani-splash`) the way a boot
+draws it, without booting. It generates the theme with the real helper, runs
+the real `plymouthd` with its x11 renderer under Xvfb, and draws labels with the
+initramfs's freetype plugin and Inter (pango is deleted from the throwaway
+container). It then drives every scene: boot, the passphrase prompt, real
+keystrokes, the on-screen keyboard and its Shift relabel, key-press feedback,
+updates mode, and fresh `--mode=shutdown` and `--mode=reboot` daemons, as
+`plymouth-poweroff.service` starts them.
+
+Checks: the script loads with no error, every frame has content, each scene
+changes the screen, and Plymouth hands back the typed passphrase. With no
+artwork the frames are blank and every check fails, which is the negative
+control. Frames and the debug log land in `disk/splash/`. Real input in a real
+initramfs is `iso-install --encrypted --boot-only --osk-robot`.
+
 ## What an upgrade changes: `slot-diff`
 
 `slot-diff [--from=SLOT] [--to=SLOT] [--json=FILE]` compares the two

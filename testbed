@@ -56,7 +56,7 @@ source "${MEDIA_ROOT}/config/config.sh"
 SCRIPT_DIR="${MEDIA_ROOT}/test-env"
 
 LIB_DIR="${TESTBED_ROOT}/lib"
-for _module in common disk pki install nspawn boot deploy app chronoa qemu gui vmspawn isoinstall suite gate web slotdiff usage; do
+for _module in common disk pki install nspawn boot deploy app chronoa qemu gui vmspawn isoinstall suite gate web slotdiff splash usage; do
   # shellcheck source=/dev/null
   source "${LIB_DIR}/${_module}.sh"
 done
@@ -140,6 +140,7 @@ case "$COMMAND" in
   iso)          cmd_iso "$@" ;;
   vmspawn)      cmd_vmspawn "$@" ;;
   web)          cmd_web "$@" ;;
+  splash)       cmd_splash "$@" ;;
   slot-diff)    cmd_slot_diff "$@" ;;
   clean)        cmd_clean "$@" ;;
   -h|--help|help) usage ;;

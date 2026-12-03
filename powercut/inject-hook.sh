@@ -7,7 +7,7 @@ echo "    extracted: $(find x | wc -l) paths"
 T=x/var/lib/dracut/hooks/pre-mount/90-shanios-boot-failure-hook.sh
 [ -f "$T" ] || { echo "TARGET MISSING"; exit 2; }
 echo "--- before: $(grep -c 'previous boot also failed' "$T") occurrence(s) of the fix"
-cp /src/image_profiles/shared/overlay/rootfs/usr/lib/dracut/modules.d/99shanios/shanios-boot-failure-hook.sh "$T"
+cp "${SHANIOS_DEPLOY_ROOT:-/opt/shani-deploy}/dracut/99shanios/shanios-boot-failure-hook.sh" "$T"
 echo "--- after:  $(grep -c 'previous boot also failed' "$T") occurrence(s)"
 echo "--- repacking all of it"
 ( cd x && find . -print0 | cpio --null -o --format=newc --quiet ) > new.cpio 2>/dev/null

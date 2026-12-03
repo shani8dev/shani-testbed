@@ -219,6 +219,11 @@ slot-test   <blue|green> <name...|all> [--local-src=<dir>] [--local-src-chronoa=
               locked (auto-login), or absent (the first app to touch it gets
               a "new keyring" prompt over its window).
               See lib/app.sh; an MCP server for AI agents is in test-env/mcp/.
+  splash      [--layout=XKB] [--size=WxH] [--osk-src=FILE.c|--osk-bin=PATH] [--out=DIR]
+              render shani-splash's generated Plymouth theme in the real plymouthd
+              (x11 renderer, freetype labels as in the initramfs) under Xvfb:
+              boot, prompt, typing, OSK, shift, key press, updates, shutdown,
+              reboot. Fails on script errors, blank frames, unchanged scenes.
   web         <--url=URL | --site=DIR [--path=/sub/]> [--expect=SEL] [--allow-host=H]...
               [--offline] [--spa=/path] [--crawl=N] [--devices=desktop,tablet,mobile]
               [--schemes=light,dark] [--budget-lcp=MS] [--budget-cls=N] [--ignore=RE]

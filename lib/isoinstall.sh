@@ -3,7 +3,7 @@
 #
 #   iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso>
 #               [--encrypted] [--live-timeout=S] [--install-timeout=S]
-#               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES]
+#               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES]
 #               [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS]
 #               [--boot-gpu=std|virtio|virgl]
 #
@@ -193,7 +193,7 @@ _isovm_start() {
     -qmp "unix:${ISOVM}/qmp.sock,server=on,wait=off" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -chardev "socket,id=ser0,path=${ISOVM}/serial.sock,server=on,wait=off,logfile=${console}" -serial chardev:ser0 \
-    "${ISOVM_GPU_ARGS[@]}" "${display[@]}" -monitor none \
+    "${ISOVM_GPU_ARGS[@]}" -device qemu-xhci,id=osktab -device usb-tablet,bus=osktab.0 "${display[@]}" -monitor none \
     >"${ISOVM}/qemu-${label}.log" 2>&1 9>&- &
   ISOVM_PID=$!
 }
@@ -393,18 +393,39 @@ _isovm_boot_installed() {  # <timeout> [expected slot]
   local boot_to="$1" expect="${2:-}" boot_log="${DATA_DIR}/iso-install-boot-console.log"
   local until_re='login:|Reached target .*(Graphical Interface|Multi-User System)'
   local fail_re='Kernel panic|emergency mode|Failed to mount /sysroot|dracut-initqueue.*timeout|You are in rescue mode'
-  local pin="" typed=0
+  local pin="" typed=0 robot_started=0
   [[ -f "${ISOVM}/luks-pin" ]] && pin=$(cat "${ISOVM}/luks-pin")
   _isovm_start installed "$boot_log" disk
   t0=$(date +%s)
   local result=""
   while :; do
+    # --osk-robot: a graphical Plymouth keeps the passphrase prompt off the
+    # serial console, so there is no prompt text to wait for. Start the robot
+    # once the initramfs has had time to reach the prompt (the OSK button and
+    # every key click are ignored until systemd-ask-password exists).
+    if [[ "${ISOVM_OSK_ROBOT:-0}" == 1 ]] && (( ! robot_started )) \
+       && (( $(date +%s) - t0 >= ${ISOVM_OSK_ROBOT_DELAY:-30} )); then
+      robot_started=1; log "iso-install: OSK robot - starting (graphical prompt)"
+      echo "start $(date -Is)" >>"${ISOVM}/osk-robot.log"
+      python3 "${LIB_DIR}/osk_robot.py" "${ISOVM}/qmp.sock" "$pin" \
+        "${LIB_DIR}/../boot-probes/osk-us-keymap.tsv" \
+        >>"${ISOVM}/osk-robot.log" 2>&1 \
+        || warn "iso-install: OSK robot could not type the passphrase"
+    fi
     # an encrypted install asks for the LUKS passphrase on the console
     # (TPM2 auto-unlock is only enrolled later, gen-efi enroll-tpm2)
     if [[ -n "$pin" ]] && (( typed < 3 )) \
        && (( $(grep -acE 'Please enter passphrase|Enter passphrase for' "$boot_log") > typed )); then
       typed=$((typed + 1)); log "iso-install: LUKS passphrase prompt - typing the test passphrase (${typed})"
-      _isovm_type "$pin" || warn "iso-install: could not type into the serial console"
+      if [[ "${ISOVM_OSK_ROBOT:-0}" == 1 ]]; then
+        echo "start $(date -Is)" >>"${ISOVM}/osk-robot.log"
+        python3 "${LIB_DIR}/osk_robot.py" "${ISOVM}/qmp.sock" "$pin" \
+          "${LIB_DIR}/../boot-probes/osk-us-keymap.tsv" \
+          >>"${ISOVM}/osk-robot.log" 2>&1 \
+          || warn "iso-install: OSK robot could not type the passphrase"
+      else
+        _isovm_type "$pin" || warn "iso-install: could not type into the serial console"
+      fi
     fi
     grep -aqE "$fail_re" "$boot_log" && { result="FAIL: $(grep -aoE "$fail_re" "$boot_log" | head -1)"; break; }
     grep -aqE "$until_re" "$boot_log" && { result="OK: $(grep -aoE "$until_re" "$boot_log" | head -1)"; break; }
@@ -514,8 +535,8 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
-  local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std osk_robot=0
   while (( $# )); do
     case "$1" in
       -p) profile="${2:-}"; shift ;;
@@ -525,6 +546,7 @@ cmd_iso_install() {
       --install-timeout=*) inst_to="${1#*=}" ;;
       --boot-timeout=*) boot_to="${1#*=}" ;;
       --boot-only) boot_only=1 ;;
+      --osk-robot) osk_robot=1 ;;
       --reset-firmware) reset_fw=1 ;;
       --disk-size=*) disk_size="${1#*=}" ;;
       --disk-bus=*) ISOVM_DISK_BUS="${1#*=}" ;;
@@ -542,6 +564,7 @@ cmd_iso_install() {
     shift
   done
   [[ -n "$profile" && -n "$sel" ]] || die "$usage"
+  ISOVM_OSK_ROBOT="$osk_robot"
   case "$gpu" in
     std)    ISOVM_GPU_ARGS=(-vga std) ;;
     virtio) ISOVM_GPU_ARGS=(-vga std -device virtio-vga)

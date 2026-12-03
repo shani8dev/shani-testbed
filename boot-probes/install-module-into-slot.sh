@@ -27,10 +27,13 @@
 #      source, per file.
 set -uo pipefail
 REPO="${SHANIOS_REPO_ROOT:-/work}"
-SRC="$REPO/image_profiles/shared/overlay/rootfs/usr/lib/dracut/modules.d/99shanios"
+# The module is shani-deploy's (packaged to /usr/lib/dracut/modules.d/99shanios).
+DEPLOY="${SHANIOS_DEPLOY_ROOT:-/opt/shani-deploy}"
+[[ -d "$DEPLOY/dracut" ]] || DEPLOY="$REPO/../shani-deploy"
+SRC="$DEPLOY/dracut/99shanios"
 SLOTS=("$@")
 
-[[ -d "$SRC" ]] || { echo "no module source at $SRC (set SHANIOS_REPO_ROOT)" >&2; exit 2; }
+[[ -d "$SRC" ]] || { echo "no module source at $SRC (set SHANIOS_DEPLOY_ROOT to a shani-deploy checkout)" >&2; exit 2; }
 [[ ${#SLOTS[@]} -gt 0 ]] || { echo "usage: install-module-into-slot.sh <slot> [<slot>...]" >&2; exit 2; }
 
 W=/tmp/shani-mod-slot; TOP=/tmp/shani-mod-top
