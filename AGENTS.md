@@ -80,6 +80,7 @@ tests/pad-pointer-verify-results.sh  # proves boot-probes/pad-pointer-verify.sh 
 tests/niri-first-login-results.sh # proves the Niri first-login probe can FAIL, SKIP and refuse console-text frames (host, no docker)
 tests/first-boot-results.sh  # proves the GDM first-boot verdicts can FAIL on a fixture image (host, no docker)
 tests/visual-progress-results.sh   # proves lib/visual_progress.py's framebuffer verdict goes both ways (host, no docker)
+tests/osk-robot-wait.sh   # proves the OSK robot's prompt detector says no to frames without the OSK button (host, no docker)
 ```
 
 - **`tests/critical-writes.sh` is the suite's FIRST step, and that placement is

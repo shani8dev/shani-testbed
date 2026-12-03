@@ -400,17 +400,22 @@ _isovm_boot_installed() {  # <timeout> [expected slot]
   local result=""
   while :; do
     # --osk-robot: a graphical Plymouth keeps the passphrase prompt off the
-    # serial console, so there is no prompt text to wait for. Start the robot
-    # once the initramfs has had time to reach the prompt (the OSK button and
-    # every key click are ignored until systemd-ask-password exists).
+    # serial console, so there is no prompt text to wait for. The robot
+    # watches the screen itself (QMP screendumps) until the OSK button is
+    # drawn - a fixed delay once tapped the whole passphrase in before the
+    # prompt existed (TCG + the 5 s boot menu) and the boot sat there 1800 s.
+    # It runs in the background so this loop keeps checking for failures;
+    # the frames it saw land in ${ISOVM}/osk-frames.
     if [[ "${ISOVM_OSK_ROBOT:-0}" == 1 ]] && (( ! robot_started )) \
-       && (( $(date +%s) - t0 >= ${ISOVM_OSK_ROBOT_DELAY:-30} )); then
-      robot_started=1; log "iso-install: OSK robot - starting (graphical prompt)"
+       && (( $(date +%s) - t0 >= ${ISOVM_OSK_ROBOT_DELAY:-5} )); then
+      robot_started=1; log "iso-install: OSK robot - waiting for the graphical prompt"
       echo "start $(date -Is)" >>"${ISOVM}/osk-robot.log"
-      python3 "${LIB_DIR}/osk_robot.py" "${ISOVM}/qmp.sock" "$pin" \
-        "${LIB_DIR}/../boot-probes/osk-us-keymap.tsv" \
-        >>"${ISOVM}/osk-robot.log" 2>&1 \
-        || warn "iso-install: OSK robot could not type the passphrase"
+      rm -rf "${ISOVM}/osk-frames"
+      ( OSK_ROBOT_FRAMES="${ISOVM}/osk-frames" OSK_ROBOT_WAIT="$boot_to" \
+          python3 "${LIB_DIR}/osk_robot.py" "${ISOVM}/qmp.sock" "$pin" \
+          "${LIB_DIR}/../boot-probes/osk-us-keymap.tsv" \
+          >>"${ISOVM}/osk-robot.log" 2>&1 \
+          || echo "osk_robot: exit $?" >>"${ISOVM}/osk-robot.log" ) &
     fi
     # an encrypted install asks for the LUKS passphrase on the console
     # (TPM2 auto-unlock is only enrolled later, gen-efi enroll-tpm2)

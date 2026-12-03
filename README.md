@@ -1305,6 +1305,15 @@ artwork the frames are blank and every check fails, which is the negative
 control. Frames and the debug log land in `disk/splash/`. Real input in a real
 initramfs is `iso-install --encrypted --boot-only --osk-robot`.
 
+`--osk-robot` does not tap on a timer: it polls QMP screendumps until the OSK
+button is drawn (the theme shows it only at the passphrase prompt), then opens
+the keyboard and taps the passphrase. A timed robot once typed all 23
+characters before the prompt existed (TCG plus the 5 s boot menu) and the boot
+waited out its whole timeout. The real frames it saw - `prompt.ppm`,
+`keyboard.ppm`, `typed.ppm` - are kept in `disk/isovm/osk-frames/`.
+`tests/osk-robot-wait.sh` proves the detector says no to a black splash, a
+stray pixel and an empty card.
+
 ## What an upgrade changes: `slot-diff`
 
 `slot-diff [--from=SLOT] [--to=SLOT] [--json=FILE]` compares the two
