@@ -573,6 +573,31 @@ window.__sf2 = window.__sf2 || (() => {
       const c = [...document.querySelectorAll('button[aria-expanded="false"], [role=button][aria-expanded="false"], summary')].filter(e => __sf.reach(e) && !inMenuBtn(e));
       return c.length ? __sf.box(c[0]) : null;
     },
+    // every control that names its panel (aria-controls): a collapsed one is
+    // clicked - the panel must show - and clicked again - it must say
+    // collapsed; an expanded one must already show its panel. `disclosure`
+    // above tries only the first such control on the page - a floating
+    // Downloads button further down was never exercised.
+    disclosures() {
+      // shown by layout, wherever it is on the page: vis() also wants it in
+      // the viewport, and the page is scrolled to reveal floating buttons
+      const shown = e => { if (!e) return false; const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) > 0.05; };
+      const c = [...document.querySelectorAll('[aria-controls][aria-expanded]')]
+        .filter(e => shown(e) && document.getElementById(e.getAttribute('aria-controls')));
+      return c.slice(0, 12).map(e => {
+        const t = document.getElementById(e.getAttribute('aria-controls'));
+        // already open (an earlier check may have opened it): it must show
+        // its panel - a broken toggle that never collapses is caught here
+        if (e.getAttribute('aria-expanded') === 'true')
+          return {sel: sel(e), label: label(e).slice(0, 40), open: shown(t), close: true, already: true};
+        e.click();
+        const open = e.getAttribute('aria-expanded') === 'true' && shown(t);
+        e.click();
+        const close = e.getAttribute('aria-expanded') === 'false';
+        return {sel: sel(e), label: label(e).slice(0, 40), open, close};
+      });
+    },
     disclosureState(s) {
       const e = __sf.byPick(s);
       if (!e) return null;
@@ -791,6 +816,23 @@ def _disclosure(self, d):
            ("FAIL", f"{b['sel']} expanded but did not collapse again")
 
 
+def _disclosures(self, d):
+    # scroll into the page first: floating buttons (back to top, Downloads)
+    # only appear once it has scrolled
+    self.js("window.scrollTo(0, Math.min(1500, document.scrollingElement.scrollHeight / 3))")
+    self.cdp.pump(0.8)
+    r = self.js2("__sf2.disclosures()") or []
+    self.js("window.scrollTo(0, 0)"); self.cdp.pump(0.3)
+    if not r:
+        return "SKIP", "no collapsed control with aria-controls"
+    bad = [x for x in r if not (x["open"] and x["close"])]
+    if bad:
+        return "FAIL", "; ".join(f"{x['sel']} ({x['label']}) " + (
+            "says it is open but its panel is hidden" if x.get("already") and not x["open"]
+            else "did not show its panel" if not x["open"] else "stayed expanded") for x in bad[:3])
+    return "PASS", f"{len(r)} control(s) show and collapse their panels"
+
+
 def _copy(self, d):
     b = self.js2("__sf2.copyButton()")
     if not b:
@@ -964,7 +1006,7 @@ def _run_more(self, dname, prof, inner=False):
     self.check("disclosure" + sfx, lambda: _disclosure(self, dname))
     self.check("dialog" + sfx, lambda: _dialog(self, dname))
     if dname == "desktop":
-        for name, fn in (("landmarks", _landmarks), ("headings", _headings), ("ids", _ids), ("media", _media),
+        for name, fn in (("disclosures", _disclosures), ("landmarks", _landmarks), ("headings", _headings), ("ids", _ids), ("media", _media),
                          ("forms", _forms), ("head-meta", _head), ("contrast", _contrast), ("copy-code", _copy),
                          ("toc", _toc), ("focus-not-obscured", _obscured), ("keyboard-trap", _keyboard_trap),
                          ("reading-progress", _progress), ("text-spacing", _text_spacing),

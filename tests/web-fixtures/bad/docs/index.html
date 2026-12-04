@@ -16,5 +16,9 @@
 <input type="text" placeholder="Unlabelled field">
 <iframe src="about:blank"></iframe>
 <pre>a-long-unbroken-command-line-that-is-wider-than-any-phone-screen-and-has-no-scroll-box-around-it-at-all</pre>
+<!-- says it expanded, but its panel never shows: the disclosures check must FAIL -->
+<button id="broken-more" aria-expanded="false" aria-controls="broken-panel">Show more</button>
+<div id="broken-panel" hidden>Never shown</div>
+<script>document.getElementById('broken-more').onclick = e => e.currentTarget.setAttribute('aria-expanded', 'true');</script>
 </main></main>
 </body></html>

@@ -94,7 +94,7 @@ gf=$(python3 "$C" --url=http://127.0.0.1:8701/docs/ --devices=desktop,mobile --s
 echo "$gf" | grep -E '^RESULT' | sed 's/^/  gfeat| /'
 for c in "search desktop" "search-shortcut desktop" "theme desktop" "breadcrumbs desktop" "skip-link desktop" \
          "focus-visible desktop" "anchors desktop" "meta desktop" "new-tab-links desktop" "print desktop" \
-         "disclosure desktop" "dialog desktop" "landmarks desktop" "headings desktop" "ids desktop" \
+         "disclosure desktop" "disclosures desktop" "dialog desktop" "landmarks desktop" "headings desktop" "ids desktop" \
          "forms desktop" "head-meta desktop" "contrast desktop" "copy-code desktop" "toc desktop" \
          "focus-not-obscured desktop" "keyboard-trap desktop" "reading-progress desktop" "theme-persists desktop" \
          "color-scheme desktop" "back-to-top desktop" "site-files desktop" "menu mobile" "reflow-320 mobile"; do
@@ -112,6 +112,7 @@ echo "$bf" | grep -E '^RESULT' | sed 's/^/  bfeat| /'
 for c in "search desktop" "theme desktop" "breadcrumbs desktop" "focus-visible desktop" "anchors desktop" \
          "meta desktop" "new-tab-links desktop" "landmarks desktop" "headings desktop" "ids desktop" \
          "forms desktop" "head-meta desktop" "contrast desktop" "media desktop" "site-files desktop" "menu mobile" \
+         "disclosures desktop" \
          "overflow mobile" "text-overlap desktop"; do
     # overflow mobile: a page with <meta viewport> that is wider than the
     # phone - innerWidth grows with it, so only clientWidth catches it
