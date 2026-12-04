@@ -1314,6 +1314,11 @@ waited out its whole timeout. The real frames it saw - `prompt.ppm`,
 `tests/osk-robot-wait.sh` proves the detector says no to a black splash, a
 stray pixel and an empty card.
 
+<img src="docs/screenshots/osk-robot-typed.webp" alt="The robot typing the passphrase on the boot on-screen keyboard" width="640">
+
+*`typed.ppm` from a real encrypted niri install: the robot has opened the
+keyboard and typed the passphrase; Enter comes next.*
+
 ## What an upgrade changes: `slot-diff`
 
 `slot-diff [--from=SLOT] [--to=SLOT] [--json=FILE]` compares the two
