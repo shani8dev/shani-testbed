@@ -5,7 +5,17 @@
 #               [--encrypted] [--live-timeout=S] [--install-timeout=S]
 #               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES]
 #               [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS]
-#               [--boot-gpu=std|virtio|virgl]
+#               [--boot-gpu=std|virtio|virgl] [--acpi-s3] [--wake-after=S]
+#
+# --acpi-s3: offer the guest ACPI S3 (suspend-to-RAM) as well as s2idle, so
+# boot-probes/suspend-facts.sh can test both sleep states (q35's ICH9-LPC).
+# --wake-after=S: during --console-exec, S seconds after each TESTBED_SLEEPING
+# line the guest prints on hvc0, press the ACPI power button (QMP) - unless the
+# guest has printed TESTBED_AWAKE since, because a press on a running guest
+# powers it off. Measured 2026-12-18 on q35/OVMF/TCG: the RTC alarm wakes S3
+# but never s2idle (rtc_cmos.use_acpi_alarm already N), a PS/2 key does not
+# wake s2idle either; the power button does, and the kernel reports a waking
+# press as KEY_WAKEUP, so logind does not power off.
 #
 # --boot-only: skip 1-2 and boot the disk the last iso-install installed,
 # with its NVRAM and TPM state (debugging the firmware boot without a
@@ -40,6 +50,7 @@ ISOVM_DIR_NAME="isovm"
 # as card0 (the one niri probes) AND add virtio-vga for its render node.
 # QMP screendump still sees card0, so this is also the scanout we can capture.
 ISOVM_GPU_ARGS=(-vga std)
+ISOVM_ACPI_ARGS=()   # --acpi-s3
 
 _isovm_tools() {
   local missing=()
@@ -193,7 +204,7 @@ _isovm_start() {
     -qmp "unix:${ISOVM}/qmp.sock,server=on,wait=off" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -chardev "socket,id=ser0,path=${ISOVM}/serial.sock,server=on,wait=off,logfile=${console}" -serial chardev:ser0 \
-    "${ISOVM_GPU_ARGS[@]}" -device qemu-xhci,id=osktab -device usb-tablet,bus=osktab.0 "${display[@]}" -monitor none \
+    "${ISOVM_GPU_ARGS[@]}" "${ISOVM_ACPI_ARGS[@]}" -device qemu-xhci,id=osktab -device usb-tablet,bus=osktab.0 "${display[@]}" -monitor none \
     >"${ISOVM}/qemu-${label}.log" 2>&1 9>&- &
   ISOVM_PID=$!
 }
@@ -347,8 +358,15 @@ _isovm_console_exec() {  # <boot log (unused)> <cmd> <timeout>
   b64=$(printf '%s' "$cmd" | base64 -w0)
   sum=$(printf '%s' "$cmd" | sha256sum | cut -c1-16)
   off=$(stat -c %s "$log")
+  local wpid=""
+  if [[ -n "${ISOVM_WAKE_AFTER:-}" ]]; then
+    _isovm_waker "$log" "$off" "$ISOVM_WAKE_AFTER" & wpid=$!
+  fi
   _isovm_type "echo $b64 | base64 -d > /tmp/ce.sh; if [ \"\$(sha256sum < /tmp/ce.sh | cut -c1-16)\" = $sum ]; then SYSTEMD_PAGER=cat PAGER=cat bash /tmp/ce.sh 2>&1 </dev/null; else (exit 97); fi; echo CE_RC=\$?_END" "$sock"
-  if ! _isovm_wait_log "$log" "$off" 'CE_RC=[0-9]+_END' "$to"; then
+  local got=0
+  _isovm_wait_log "$log" "$off" 'CE_RC=[0-9]+_END' "$to" && got=1
+  if [[ -n "$wpid" ]]; then kill "$wpid" 2>/dev/null || true; wait "$wpid" 2>/dev/null || true; fi
+  if (( ! got )); then
     _isovm_console_tail "$log" "$off"
     if kill -0 "$ISOVM_PID" 2>/dev/null; then
       warn "console-exec: no result in ${to}s"
@@ -366,6 +384,27 @@ _isovm_console_exec() {  # <boot log (unused)> <cmd> <timeout>
     | grep -av -e 'base64 -d > /tmp/ce.sh' -e 'CE_RC=' | sed 's/^/  $ /' || true
   [[ "$rc" == 97 ]] && warn "console-exec: the command arrived mangled on hvc0 and was not run"
   return "${rc:-94}"
+}
+
+# --wake-after: the power button <secs> after each new TESTBED_SLEEPING line
+# the guest prints on hvc0 (after byte <offset>), only while that sleep has no
+# TESTBED_AWAKE yet; ends with QEMU or when killed.
+_isovm_count() { tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | grep -ac "$3" || true; }
+_isovm_waker() {  # <log> <offset> <secs>
+  local seen=0 n
+  while kill -0 "$ISOVM_PID" 2>/dev/null; do
+    n=$(_isovm_count "$1" "$2" TESTBED_SLEEPING)
+    if (( n > seen )); then
+      seen=$n; sleep "$3"
+      if (( $(_isovm_count "$1" "$2" TESTBED_AWAKE) < seen )); then
+        _isovm_qmp system_powerdown
+        log "iso-install: --wake-after: power button ${3}s into sleep #${seen}"
+      else
+        log "iso-install: --wake-after: sleep #${seen} already woke on its own"
+      fi
+    fi
+    sleep 1
+  done
 }
 
 # --console-get REMOTE:LOCAL: base64 the file out of the booted machine's
@@ -540,7 +579,7 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--acpi-s3] [--wake-after=S] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
   local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std osk_robot=0
   while (( $# )); do
     case "$1" in
@@ -557,6 +596,8 @@ cmd_iso_install() {
       --disk-bus=*) ISOVM_DISK_BUS="${1#*=}" ;;
       --boot-disk-bus=*) ISOVM_BOOT_DISK_BUS="${1#*=}" ;;
       --boot-gpu=*) gpu="${1#*=}" ;;
+      --acpi-s3) ISOVM_ACPI_ARGS=(-global ICH9-LPC.disable_s3=0) ;;
+      --wake-after=*) ISOVM_WAKE_AFTER="${1#*=}" ;;
       --expect-slot=*) expect_slot="${1#*=}" ;;
       --console-exec=*) ISOVM_CONSOLE_EXEC="${1#*=}" ;;
       --console-timeout=*) ISOVM_CONSOLE_TIMEOUT="${1#*=}" ;;

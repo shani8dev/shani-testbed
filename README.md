@@ -409,7 +409,20 @@ is safe to, since a uinput device made under nspawn or the shell's dev container
 belongs to the host's kernel and moves the developer's pointer. The builder
 mounts shani-shell at `/opt/shani-shell` for its `--console-put`;
 `pad-pointer-verify.sh` judges the log, `tests/pad-pointer-verify-results.sh`
-proves it can say no.
+proves it can say no. `suspend-facts.sh` suspends a firmware boot's own kernel
+with `rtcwake` - s2idle, and S3 when `iso-install --acpi-s3` offers it - first
+with the hardware watchdog off (the control: does this VM sleep at all), then as
+shani-settings ships it (`RuntimeWatchdogSec=30s`), each sleep longer than the
+watchdog's timeout. A sleep counts only when the kernel's own suspend counter
+moved and the machine came back in the same boot; one that never reports back
+is a FAIL that `suspend-verify.sh` names RESET or HUNG from the serial log. The
+VM's RTC alarm wakes S3 but never s2idle, and a PS/2 key does not wake s2idle
+either (measured 2026-12-18), so `iso-install --wake-after=S` presses the ACPI
+power button S seconds after each `TESTBED_SLEEPING` line, unless the guest has
+printed `TESTBED_AWAKE` since (a press on a running guest powers it off).
+`tests/suspend-verify-results.sh` proves it can say no. A VM has no laptop
+embedded controller: this answers "does this kernel and our watchdog setting
+suspend and resume", not "does a given laptop".
 `fresh-user` is the "what a new install gives a
 new person" check: it creates a user from `/etc/skel` as the installer does, then
 checks that user's first zsh/bash/fish (no errors, fastfetch greeting, starship),
@@ -1505,8 +1518,9 @@ between the markers; edit the source and rerun the generator.
 | `gui` |  | Headless real-desktop check via OVMF+QMP+guest-agent | host (lib/gui.sh) | `harness_start` |
 | `watch` | `[--port=N] [--vnc-port=N]` | HOST-ONLY local page (default http://127.0.0.1:8090/) with a noVNC viewer for `qemu --vnc` | host (lib/qemu.sh) | `harness_start` |
 | `iso` |  | Boot a real installer ISO via OVMF | host (lib/qemu.sh) | `harness_run` |
-| `vmspawn` | `[--image=PATH\|--iso=PATH] [--timeout=S] [--until=RE] [--fail=RE] [--tpm=yes\|no] [--secure-boot=no\|yes] [--force] [--screenshot=FILE.ppm] [--screenshot-delay=S]` | HOST-ONLY real UEFI boot (OVMF + systemd-boot + swtpm TPM) under systemd-vmspawn; works WITHOUT /dev/kvm | host (lib/vmspawn.sh) | `harness_run` |
+| `vmspawn` | `[--image=PATH\|--iso=PATH] [--timeout=S] [--until=RE] [--fail=RE] [--tpm=yes\|no] [--secure-boot=no\|yes] [--force]` | HOST-ONLY real UEFI boot (OVMF + systemd-boot + swtpm TPM) under systemd-vmspawn; works WITHOUT /dev/kvm | host (lib/vmspawn.sh) | `harness_run` |
 | `web` | `<--url=URL \| --site=DIR [--path=/sub/]> [--expect=SEL] [--allow-host=H]... [--offline] [--spa=/path] [--crawl=N] [--devices=desktop,tablet,mobile] [--schemes=light,dark] [--budget-lcp=MS] [--budget-cls=N] [--ignore=RE] [--resolve=RULES]` | Real headless Chromium over the DevTools protocol (lib/web_client.py, stdlib Python): exceptions, console errors, failed loads, Chrome issues, CSP violations, egress allowlist, title/lang, accessible names, LCP/CLS, and on EVERY device (desktop 1280x800, tablet 820x1180 touch, mobile 390x844 touch - built in, default all three): its own load + errors, horizontal overflow, tap targets >= 24x24 px, full-page shots in light and dark - and the page's FEATURES used for real on each device (lib/web_features.py): hamburger menu, search + its shortcut, theme toggle + persistence + OS colour scheme, disclosures, dialogs, breadcrumbs, contents links, copy-code, back-to-top, reading progress, skip link, focus visibility / obscuring / traps, print, contrast in light and dark, reflow at 320 px, text spacing, reduced motion, landmarks, headings, ids, labels, head metadata, robots/sitemap/404 (--no-features: off) | container (lib/web.sh) | `harness_run` |
+| `splash` |  | [--layout=XKB] [--size=WxH] [--osk-src=FILE.c\|--osk-bin=PATH] [--out=DIR] render shani-splash's generated Plymouth theme in the real plymouthd (x11 renderer, freetype labels as in the initramfs) under Xvfb: boot, prompt, typing, OSK, shift, key press, updates, shutdown, reboot | container (lib/splash.sh) | **not exposed** |
 | `slot-diff` | `[--from=blue\|green] [--to=blue\|green] [--json=FILE]` | What moving between the slots changes, from the two roots on disk: packages (+/-/~), sonames that disappear, units and their enablement, changed /etc defaults, kernel | container (lib/slotdiff.sh) | `harness_run` |
 | `clean` |  | Unmount everything and detach install.img's loop device | container (lib/disk.sh) | `harness_run` |
 <!-- END GENERATED: commands -->
@@ -1582,6 +1596,7 @@ between the markers; edit the source and rerun the generator.
 | `chronoa-driver-tools` | boot | the environment a Linux driver needs, measured on the REAL ShaniOS image |
 | `chronoa-eval` | boot | Chronoa's task eval (tools/task_eval.py) against the real local model on a booted ShaniOS slot |
 | `chronoa-extras` | boot | the setup window's optional extras done for real in a booted ShaniOS slot, each through setup_wizard's own step function and then USED |
+| `chronoa-integration` | boot | Exercises the installed D-Bus activation file and clients on the slot's private session bus |
 | `chronoa-machine-state` | boot | acceptance coverage for the machine-state senses on a REAL booted ShaniOS slot, driven through the REAL installed /usr/bin/shani-chronoa-sense |
 | `chronoa-matrix-skills` | boot | the twenty skills shani-chronoa built from the cli_matrix shortlist (2026-10-07), run on a REAL booted ShaniOS slot through the REAL dispatch path (`tools.execute_tool_outcome`, which runs each handler in a sandboxed child), against the image's own binaries |
 | `chronoa-matrix` | boot | shani-chronoa's tools/cli_matrix.py run against a REAL installed image |

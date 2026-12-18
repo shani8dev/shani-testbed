@@ -77,6 +77,7 @@ tests/run-web-client.sh         # real headless Chromium test of lib/web_client.
 tests/chronoa-singing-results.sh  # proves slot-tests/chronoa-singing.sh's style checks can go red (host, no docker)
 tests/sysctl-hardening-results.sh  # proves slot-tests/sysctl-hardening.sh's comparisons can go red (host, no docker)
 tests/pad-pointer-verify-results.sh  # proves boot-probes/pad-pointer-verify.sh can go red (host, no docker)
+tests/suspend-verify-results.sh  # proves boot-probes/suspend-verify.sh can go red (host, no docker)
 tests/niri-first-login-results.sh # proves the Niri first-login probe can FAIL, SKIP and refuse console-text frames (host, no docker)
 tests/first-boot-results.sh  # proves the GDM first-boot verdicts can FAIL on a fixture image (host, no docker)
 tests/visual-progress-results.sh   # proves lib/visual_progress.py's framebuffer verdict goes both ways (host, no docker)
@@ -1301,6 +1302,31 @@ Three traps, each cost a boot:
   entry after its tries run out; the VM rebooted ~every 160 s until the run's
   timeout. To recover a disk stuck like that, stop the unit for one boot first:
   `--console-exec="systemctl mask --runtime --now <unit>; bash /tmp/bc.sh setup …"`.
+
+### Suspend in a firmware boot: what wakes the VM (2026-12-18)
+
+`boot-probes/suspend-facts.sh` (run with `iso-install --acpi-s3 --wake-after=75`)
+sleeps the image's own kernel with `rtcwake`. Measured on q35 + OVMF + TCG,
+image 20261204, kernel 7.3.6-arch1-2, four boots:
+
+- **The RTC alarm wakes S3, never s2idle.** `rtc_cmos.use_acpi_alarm` already
+  reads `N`, so that is not the cause; a PS/2 key (QMP `input-send-event`) does
+  not wake s2idle either. The ACPI power button does, and the kernel reports a
+  waking press as `KEY_WAKEUP`, so logind does not power off.
+- **So an s2idle probe without `--wake-after` sleeps until the console timeout**,
+  when `_isovm_stop`'s own power button wakes it: run 1 "slept 1501 s of 45 s"
+  and the probe went on into the next sleep. `suspend-verify.sh` FAILs a sleep
+  that ran past its alarm by more than 60 s, and a first version that only had
+  a lower bound would have PASSed it.
+- **`--wake-after` presses only for a sleep without `TESTBED_AWAKE`**: a press on
+  a running guest powers it off. Both branches ran in the fourth boot (S3 woke on
+  its own alarm, no press; s2idle needed the press).
+- `Linux version` is below ShaniOS's `loglevel=3` and never reaches the serial
+  log; count `Kernel command line:` to tell a reset from a hang.
+
+Result of that boot, all PASS: S3 and s2idle, hardware watchdog (`iTCO_wdt`)
+off and at the shipped 30 s, each sleep longer than the watchdog's timeout,
+every resume in the same boot. A VM has no laptop embedded controller.
 
 ### `arpwatch@eth0.service`: a real product failure, not an nspawn artifact (2026-11-28)
 

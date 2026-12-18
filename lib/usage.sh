@@ -181,6 +181,11 @@ slot-test   <blue|green> <name...|all> [--local-src=<dir>] [--local-src-chronoa=
                                        cannot boot uas: use usb)
               [--boot-gpu=std|virtio|virgl] use VirGL for a 3D DRM device
                                        rendered on a private Xvfb by the builder
+              [--acpi-s3]              offer the guest S3 (suspend-to-RAM) besides
+                                       s2idle (boot-probes/suspend-facts.sh)
+              [--wake-after=S]         with --console-exec: ACPI power button S s
+                                       after each TESTBED_SLEEPING line the guest
+                                       has not woken from (s2idle wake)
               [--expect-slot=blue|green] fail unless firmware booted that slot
               [--expect-tpm-unlock]    fail if the passphrase is asked (TPM2 unlock)
               [--console-exec=CMD]     run CMD as root on the booted system, in
