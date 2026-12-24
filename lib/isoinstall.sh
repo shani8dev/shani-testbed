@@ -5,7 +5,15 @@
 #               [--encrypted] [--live-timeout=S] [--install-timeout=S]
 #               [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES]
 #               [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS]
-#               [--boot-gpu=std|virtio|virgl] [--acpi-s3] [--wake-after=S]
+#               [--boot-gpu=std|virtio|virgl|spice] [--acpi-s3] [--wake-after=S]
+#
+# --boot-gpu=spice: the guest gets virtio-vga on a SPICE display, the way
+# virt-manager sets up a desktop VM, with the spicevmc channel
+# (com.redhat.spice.0) that carries the client's window size. A real
+# remote-viewer connects from a private Xvfb, and during --console-exec every
+# "TESTBED_RESIZE WxH" line the guest prints resizes that viewer's window
+# (xdotool; no window manager to refuse it). boot-probes/spice-resize.sh asks
+# for sizes and reports whether niri followed (shani-repo issue #1).
 #
 # --acpi-s3: offer the guest ACPI S3 (suspend-to-RAM) as well as s2idle, so
 # boot-probes/suspend-facts.sh can test both sleep states (q35's ICH9-LPC).
@@ -134,7 +142,7 @@ _isovm_start() {
   # swtpm.log too: one left by an earlier run (another uid, e.g. vmspawn's
   # swtpm) made swtpm exit at once with "Could not open logfile for writing",
   # and qemu then failed on the missing socket with no hint why
-  rm -f "${ISOVM}"/{qga,qmp,swtpm,serial,debug}.sock "${ISOVM}/swtpm.log"
+  rm -f "${ISOVM}"/{qga,qmp,swtpm,serial,debug,spice}.sock "${ISOVM}/swtpm.log"
   # The TPM state must belong to whoever runs swtpm now. swtpm drops its
   # capabilities, so root cannot read a 0640 tpm2-00.permall a previous run
   # left owned by another uid - and every firmware boot after the first died
@@ -161,6 +169,12 @@ _isovm_start() {
     # Use GTK's GL display on the private X server for the same guest GPU.
     display=(-display gtk,gl=on)
     qemu_env=("DISPLAY=$APP_DISPLAY" "GDK_BACKEND=x11" "LIBGL_ALWAYS_SOFTWARE=1")
+  fi
+  local -a spice=()
+  if [[ -n "${ISOVM_SPICE:-}" ]]; then
+    spice=(-spice "unix=on,addr=${ISOVM}/spice.sock,disable-ticketing=on"
+           -chardev spicevmc,id=vdagent0,name=vdagent
+           -device virtserialport,chardev=vdagent0,name=com.redhat.spice.0)
   fi
   if [[ "$from" == iso ]]; then _isovm_disk_args "${ISOVM_DISK_BUS:-virtio}"
   else _isovm_disk_args "${ISOVM_BOOT_DISK_BUS:-${ISOVM_DISK_BUS:-virtio}}"; fi
@@ -200,13 +214,67 @@ _isovm_start() {
     "${media[@]}" \
     -chardev "socket,path=${ISOVM}/qga.sock,server=on,wait=off,id=qga0" \
     -device virtio-serial -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
-    "${dbg[@]}" \
+    "${dbg[@]}" "${spice[@]}" \
     -qmp "unix:${ISOVM}/qmp.sock,server=on,wait=off" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
     -chardev "socket,id=ser0,path=${ISOVM}/serial.sock,server=on,wait=off,logfile=${console}" -serial chardev:ser0 \
     "${ISOVM_GPU_ARGS[@]}" "${ISOVM_ACPI_ARGS[@]}" -device qemu-xhci,id=osktab -device usb-tablet,bus=osktab.0 "${display[@]}" -monitor none \
     >"${ISOVM}/qemu-${label}.log" 2>&1 9>&- &
   ISOVM_PID=$!
+  [[ -n "${ISOVM_SPICE:-}" ]] && _isovm_spice_viewer
+  return 0
+}
+
+# pacman -S in the builder, whose sync database is as old as its image: when a
+# version it names has left the mirrors (spice-gtk 0.43-2, 2026-12-24) the
+# same versions come from the Arch Linux Archive, which keeps every build.
+# Not -Sy: a fresh database asked for qemu modules newer than the image's qemu.
+_isovm_pacman() {
+  pacman -S --needed --noconfirm "$@" >/dev/null 2>&1 && return 0
+  local n f; local -a urls=()
+  while read -r n f; do
+    [[ -n "$f" ]] && urls+=("https://archive.archlinux.org/packages/${n:0:1}/${n}/${f}")
+  done < <(pacman -Sp --needed --print-format '%n %f' "$@" 2>/dev/null)
+  (( ${#urls[@]} )) || { pacman -S --needed --noconfirm "$@"; return; }
+  log "iso-install: ${#urls[@]} packages from the Arch Linux Archive (the mirrors moved on)"
+  pacman -U --needed --noconfirm "${urls[@]}" >/dev/null
+}
+
+# --boot-gpu=spice: remote-viewer on a private X display, as a person's
+# virt-manager window would be. Auto resize is the viewer's default.
+_isovm_spice_viewer() {
+  local i
+  for (( i=0; i<100; i++ )); do [[ -S "${ISOVM}/spice.sock" ]] && break; sleep 0.2; done
+  [[ -S "${ISOVM}/spice.sock" ]] || { warn "spice: QEMU opened no SPICE socket"; return 0; }
+  if [[ -z "${APP_XVFB_PID:-}" ]]; then
+    APP_OUT="$ISOVM"
+    _app_start_display virtual 1920x1200
+  fi
+  DISPLAY="$APP_DISPLAY" remote-viewer "spice+unix://${ISOVM}/spice.sock" \
+    >"${ISOVM}/remote-viewer.log" 2>&1 9>&- &
+  ISOVM_VIEWER_PID=$!
+  log "iso-install: remote-viewer on ${APP_DISPLAY} (SPICE, auto resize)"
+}
+
+# During --console-exec: resize the viewer's window to each size the guest
+# asks for with a "TESTBED_RESIZE WxH" line on hvc0.
+_isovm_resizer() {  # <log> <offset>
+  local seen=0 n want w
+  while kill -0 "$ISOVM_PID" 2>/dev/null; do
+    n=$(_isovm_count "$1" "$2" TESTBED_RESIZE)
+    if (( n > seen )); then
+      seen=$n
+      want=$(tail -c +"$(( $2 + 1 ))" "$1" | sed 's/\r//g' | grep -aoE 'TESTBED_RESIZE [0-9]+x[0-9]+' | sed -n "${seen}p" | cut -d' ' -f2)
+      w=$(DISPLAY="$APP_DISPLAY" xdotool search --sync --onlyvisible --class remote-viewer 2>/dev/null | tail -1)
+      if [[ -n "$w" && -n "$want" ]]; then
+        DISPLAY="$APP_DISPLAY" xdotool windowsize "$w" "${want%x*}" "${want#*x}"
+        log "iso-install: spice: viewer window -> ${want} (request #${seen})"
+      else
+        warn "spice: request #${seen} '${want}' but no remote-viewer window"
+      fi
+    fi
+    sleep 1
+  done
 }
 
 # Graceful: ACPI power button, then up to 180s, then quit.
@@ -222,6 +290,10 @@ _isovm_stop() {
   fi
   wait "$ISOVM_PID" 2>/dev/null || true
   kill "$ISOVM_TPM_PID" 2>/dev/null || true; wait "$ISOVM_TPM_PID" 2>/dev/null || true
+  if [[ -n "${ISOVM_VIEWER_PID:-}" ]]; then
+    kill "$ISOVM_VIEWER_PID" 2>/dev/null || true; wait "$ISOVM_VIEWER_PID" 2>/dev/null || true
+    unset ISOVM_VIEWER_PID
+  fi
   if [[ -n "${APP_XVFB_PID:-}" ]]; then
     kill "$APP_XVFB_PID" 2>/dev/null || true
     wait "$APP_XVFB_PID" 2>/dev/null || true
@@ -361,6 +433,8 @@ _isovm_console_exec() {  # <boot log (unused)> <cmd> <timeout>
   local wpid=""
   if [[ -n "${ISOVM_WAKE_AFTER:-}" ]]; then
     _isovm_waker "$log" "$off" "$ISOVM_WAKE_AFTER" & wpid=$!
+  elif [[ -n "${ISOVM_SPICE:-}" ]]; then
+    _isovm_resizer "$log" "$off" & wpid=$!
   fi
   _isovm_type "echo $b64 | base64 -d > /tmp/ce.sh; if [ \"\$(sha256sum < /tmp/ce.sh | cut -c1-16)\" = $sum ]; then SYSTEMD_PAGER=cat PAGER=cat bash /tmp/ce.sh 2>&1 </dev/null; else (exit 97); fi; echo CE_RC=\$?_END" "$sock"
   local got=0
@@ -579,7 +653,7 @@ _isovm_first_screen() {  # <file.ppm> [secs] [min_spread]
 }
 
 cmd_iso_install() {
-  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl] [--acpi-s3] [--wake-after=S] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
+  local usage="Usage: $(basename "$0") iso-install -p <profile> --iso=<iso-latest|iso-stable|YYYYMMDD|file.iso> [--encrypted] [--live-timeout=S] [--install-timeout=S] [--boot-timeout=S] [--boot-only [--reset-firmware]] [--osk-robot] [--disk-size=BYTES] [--disk-bus=virtio|usb|uas|ehci] [--boot-disk-bus=BUS] [--boot-gpu=std|virtio|virgl|spice] [--acpi-s3] [--wake-after=S] [--expect-slot=blue|green] [--console-exec=CMD] [--console-put=LOCAL:REMOTE] [--console-timeout=S] [--expect-tpm-unlock] [--console-get=REMOTE:LOCAL] [--first-screen=FILE.ppm[:SECS[:MIN_SPREAD]]]"
   local profile="" sel="" encrypted=0 live_to=1800 inst_to=10800 boot_to=1800 boot_only=0 reset_fw=0 disk_size="" expect_slot="" gpu=std osk_robot=0
   while (( $# )); do
     case "$1" in
@@ -626,7 +700,12 @@ cmd_iso_install() {
               qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-vga-gl \
               qemu-ui-gtk qemu-ui-opengl xorg-server-xvfb mesa >/dev/null \
               || die "iso-install: could not install the VirGL display packages" ;;
-    *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio|virgl)" ;;
+    spice)  # one display, virtio-vga (OVMF drives it too), shown over SPICE
+            ISOVM_GPU_ARGS=(-vga none -device virtio-vga); ISOVM_SPICE=1
+            local -a sp=(qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga
+                         qemu-ui-spice-core qemu-chardev-spice virt-viewer xorg-server-xvfb xdotool)
+            _isovm_pacman "${sp[@]}" || die "iso-install: could not install the SPICE packages" ;;
+    *) die "iso-install: unknown --boot-gpu '$gpu' (std|virtio|virgl|spice)" ;;
   esac
 
   _isovm_tools

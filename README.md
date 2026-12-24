@@ -683,6 +683,17 @@ cd ../shani-install-media
   --console-get=/tmp/greeter.png:$HOME/greeter.png --boot-timeout=900
 ```
 
+**SPICE desktop (`--boot-gpu=spice`).** virtio-vga on a SPICE socket with the
+`com.redhat.spice.0` channel, as virt-manager sets up a desktop VM, and a real
+`remote-viewer` connected from a private Xvfb. `boot-probes/spice-resize.sh`
+prints `TESTBED_RESIZE WxH`, the testbed resizes the viewer's window, and the
+probe reports what the virtual GPU offers and what niri uses, first as shipped
+and then with `spice-vdagentd` started. Measured 2026-12-24 under TCG: the
+viewer window was resized each time, but the guest's `Virtual-1` stayed
+1280x800 in both cases, and niri listed no output (the limit below). Packages
+the builder's aged sync database names but the mirrors dropped come from the
+Arch Linux Archive.
+
 `--boot-gpu=virtio` matters: the default `-vga std` gives a DRM card but **no
 render node**, and measured boots then showed niri with no Wayland socket at
 all. `boot-probes/greeter-screen.sh` finds the greeter user's `XDG_RUNTIME_DIR`

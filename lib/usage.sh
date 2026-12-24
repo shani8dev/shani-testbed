@@ -179,7 +179,7 @@ slot-test   <blue|green> <name...|all> [--local-src=<dir>] [--local-src-chronoa=
                                        usb/uas on xHCI, ehci = USB 2 (an external SSD)
               [--boot-disk-bus=BUS]    boot the installed disk on another bus (OVMF
                                        cannot boot uas: use usb)
-              [--boot-gpu=std|virtio|virgl] use VirGL for a 3D DRM device
+              [--boot-gpu=std|virtio|virgl|spice] virgl: a 3D DRM device; spice: virtio-vga shown in a real remote-viewer (resize: boot-probes/spice-resize.sh)
                                        rendered on a private Xvfb by the builder
               [--acpi-s3]              offer the guest S3 (suspend-to-RAM) besides
                                        s2idle (boot-probes/suspend-facts.sh)
